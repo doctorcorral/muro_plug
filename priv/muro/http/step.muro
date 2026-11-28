@@ -117,12 +117,14 @@
 -- hend is the header-block end, found once. 0 means it is not yet
 -- known. A complete block is never at offset 0. After the headers
 -- finish, later steps reuse that offset and do not fold the header
--- again. te, sawCL, and cl are the first-scan framing facts stored
--- next to it: te is 1 when Transfer-Encoding is chunked, sawCL is 1
--- when Content-Length was seen, and cl is that length (0 if not).
--- When endKnown (hend in (0, sliceLen]), framedEndAt trusts those
--- stored facts and does not scan. When hend is 0 or past the slice,
--- it falls back to one scan and ignores the stored facts.
+-- again. While hend is 0, te and sawCL hold a scan cursor (bit 63
+-- set on both words) and cl holds the content-length accumulator.
+-- endKnown is false for that hend, so framedEndAt ignores the three
+-- words and does not treat the cursor as framing. When endKnown
+-- (hend in (0, sliceLen]), te is 1 when Transfer-Encoding is chunked,
+-- sawCL is 1 when Content-Length was seen, and cl is that length.
+-- framedEndAt then trusts those stored facts and does not scan.
+-- A hend past the slice is unknown and falls back to one scan.
 -- keep-alive tails start a new request and reset hend and the facts
 -- to 0.
 -- Versus origin/main: 18 evidence names added (te-of-get, sawCL-of-get,
@@ -179,6 +181,11 @@ def more : run Out :=
 
 def moreEnd : run Π (+ hend : U64) → Π (+ te : U64) → Π (+ sawCL : U64) → Π (+ cl : U64) → Out :=
   λ (+ hend : U64) → λ (+ te : U64) → λ (+ sawCL : U64) → λ (+ cl : U64) → moreAt (toU64 0) (toU64 0) (toU64 0) hend te sawCL cl
+
+-- An unfinished header block parks the scan. hend stays 0.
+def parked : run Π (+ s : Slice) → Out :=
+  λ (+ s : Slice) →
+    moreEnd (toU64 0) (packCur (scan s) (sliceLen s)) (packFl (scan s)) (scanCL (scan s))
 
 def idleAt : run Π (+ now : U64) → Π (+ dl : U64) → Π (+ idle : U64) → Out :=
   λ (+ now : U64) → λ (+ dl : U64) → λ (+ idle : U64) →
@@ -577,16 +584,18 @@ def onStatus : run Π (+ st : Status) → Π (+ hs : HSt) → Π (+ hend : U64) 
                               | true => contAt now dl idle hend te sawCL cl
                               | false => parkRead sent now dl idle hend te sawCL cl)
                         | false => usePol (policyHs hs hend s max) (toU64 1) now dl idle hend te sawCL cl)
-                  | false => parkRead sent now dl idle (toU64 0) (toU64 0) (toU64 0) (toU64 0)))
+                  -- Headers are still open, so hend stays 0. The cursor is the
+                  -- scan just run: te and sawCL tagged, cl the accumulator.
+                  | false => parkRead sent now dl idle (toU64 0) (packCur hs (sliceLen s)) (packFl hs) (scanCL hs)))
       | status-unimplemented => owe (toU64 501) hend te sawCL cl
 
 def onBufScan : run Π (+ hs : HSt) → Π (+ hend : U64) → Π (+ fin : U64) → Π (+ sent : U64) → Π (+ s : Slice) → Π (+ max : U64) → Π (+ now : U64) → Π (+ dl : U64) → Π (+ idle : U64) → Out :=
   λ (+ hs : HSt) → λ (+ hend : U64) → λ (+ fin : U64) → λ (+ sent : U64) → λ (+ s : Slice) → λ (+ max : U64) → λ (+ now : U64) → λ (+ dl : U64) → λ (+ idle : U64) →
     onStatus (statusOfAt hend hs s) hs hend (teWhen hend hs s) (sawCLWhen hend hs s) (clWhen hend hs s) fin sent s max now dl idle
 
-def onBuf : run Π (+ fin : U64) → Π (+ sent : U64) → Π (+ s : Slice) → Π (+ max : U64) → Π (+ now : U64) → Π (+ dl : U64) → Π (+ idle : U64) → Π (+ hend : U64) → Out :=
-  λ (+ fin : U64) → λ (+ sent : U64) → λ (+ s : Slice) → λ (+ max : U64) → λ (+ now : U64) → λ (+ dl : U64) → λ (+ idle : U64) → λ (+ hend : U64) →
-    onBufScan (scan s) (rememberEnd hend s) fin sent s max now dl idle
+def onBuf : run Π (+ fin : U64) → Π (+ sent : U64) → Π (+ s : Slice) → Π (+ max : U64) → Π (+ now : U64) → Π (+ dl : U64) → Π (+ idle : U64) → Π (+ hend : U64) → Π (+ te : U64) → Π (+ sawCL : U64) → Π (+ cl : U64) → Out :=
+  λ (+ fin : U64) → λ (+ sent : U64) → λ (+ s : Slice) → λ (+ max : U64) → λ (+ now : U64) → λ (+ dl : U64) → λ (+ idle : U64) → λ (+ hend : U64) → λ (+ te : U64) → λ (+ sawCL : U64) → λ (+ cl : U64) →
+    onBufScan (scanFor hend te sawCL cl s) (rememberFrom hend te s) fin sent s max now dl idle
 
 def baseOf : run Π (+ left : U64) → Π (+ owed : U64) → U64 :=
   λ (+ left : U64) → λ (+ owed : U64) →
@@ -630,7 +639,7 @@ def finishWriteAt : run Π (+ end : U64) → Π (+ code : U64) → Π (+ keep : 
       | true => quiet code
       | false =>
           (match (u64lt end (sliceLen buf)) motive (λ _ → Out)
-            | true => onBuf (toU64 0) (toU64 0) (slice buf end (subi (sliceLen buf) end)) max now dl idle (toU64 0)
+            | true => onBuf (toU64 0) (toU64 0) (slice buf end (subi (sliceLen buf) end)) max now dl idle (toU64 0) (toU64 0) (toU64 0) (toU64 0)
             | false => idleAt now dl idle)
 
 def finishWrite : run Π (+ code : U64) → Π (+ keep : U64) → Π (+ buf : Slice) → Π (+ max : U64) → Π (+ now : U64) → Π (+ dl : U64) → Π (+ idle : U64) → Π (+ hend : U64) → Π (+ te : U64) → Π (+ sawCL : U64) → Π (+ cl : U64) → Out :=
@@ -667,13 +676,13 @@ def readFact : run Π (+ fact : U64) → Π (+ s : Slice) → Π (+ max : U64) �
       | true => moreAt now (toU64 0) idle hend te sawCL cl
       | false =>
           (match (u64eq fact factBytes) motive (λ _ → Out)
-            | true => onBuf (toU64 0) (toU64 0) s max now dl idle hend
+            | true => onBuf (toU64 0) (toU64 0) s max now dl idle hend te sawCL cl
             | false =>
                 (match (u64eq fact factPeer) motive (λ _ → Out)
                   | true =>
                       (match (u64eq (sliceLen s) (toU64 0)) motive (λ _ → Out)
                         | true => quiet (toU64 0)
-                        | false => onBuf (toU64 1) (toU64 0) s max now dl idle hend)
+                        | false => onBuf (toU64 1) (toU64 0) s max now dl idle hend te sawCL cl)
                   | false =>
                       (match (u64eq fact factNow) motive (λ _ → Out)
                         | true => quiet (toU64 0)
@@ -685,13 +694,13 @@ def readFact : run Π (+ fact : U64) → Π (+ s : Slice) → Π (+ max : U64) �
 def idleFact : run Π (+ fact : U64) → Π (+ s : Slice) → Π (+ max : U64) → Π (+ now : U64) → Π (+ dl : U64) → Π (+ idle : U64) → Out :=
   λ (+ fact : U64) → λ (+ s : Slice) → λ (+ max : U64) → λ (+ now : U64) → λ (+ dl : U64) → λ (+ idle : U64) →
     match (u64eq fact factBytes) motive (λ _ → Out)
-      | true => onBuf (toU64 0) (toU64 0) s max now dl idle (toU64 0)
+      | true => onBuf (toU64 0) (toU64 0) s max now dl idle (toU64 0) (toU64 0) (toU64 0) (toU64 0)
       | false =>
           (match (u64eq fact factPeer) motive (λ _ → Out)
             | true =>
                 (match (u64eq (sliceLen s) (toU64 0)) motive (λ _ → Out)
                   | true => quiet (toU64 0)
-                  | false => onBuf (toU64 1) (toU64 0) s max now dl idle (toU64 0))
+                  | false => onBuf (toU64 1) (toU64 0) s max now dl idle (toU64 0) (toU64 0) (toU64 0) (toU64 0))
             | false =>
                 (match (u64eq fact factNow) motive (λ _ → Out)
                   | true => quiet (toU64 0)
@@ -718,8 +727,8 @@ def contFact : run Π (+ phase : U64) → Π (+ left : U64) → Π (+ hend : U64
             | true => contHold phase (subi (baseOf left owed) n) now dl idle hend te sawCL cl
             | false =>
                 (match (u64eq phase (toU64 8)) motive (λ _ → Out)
-                  | true => onBuf (toU64 1) (toU64 1) buf max now dl idle hend
-                  | false => onBuf (toU64 0) (toU64 1) buf max now dl idle hend))
+                  | true => onBuf (toU64 1) (toU64 1) buf max now dl idle hend te sawCL cl
+                  | false => onBuf (toU64 0) (toU64 1) buf max now dl idle hend te sawCL cl))
       | false =>
           (match (u64eq fact factFailed) motive (λ _ → Out)
             | true => contHold phase left now dl idle hend te sawCL cl
@@ -745,13 +754,13 @@ def sentFact : run Π (+ fact : U64) → Π (+ s : Slice) → Π (+ max : U64) �
       | true => moreAt now (toU64 0) idle hend te sawCL cl
       | false =>
           (match (u64eq fact factBytes) motive (λ _ → Out)
-            | true => onBuf (toU64 0) (toU64 1) s max now dl idle hend
+            | true => onBuf (toU64 0) (toU64 1) s max now dl idle hend te sawCL cl
             | false =>
                 (match (u64eq fact factPeer) motive (λ _ → Out)
                   | true =>
                       (match (u64eq (sliceLen s) (toU64 0)) motive (λ _ → Out)
                         | true => quiet (toU64 0)
-                        | false => onBuf (toU64 1) (toU64 1) s max now dl idle hend)
+                        | false => onBuf (toU64 1) (toU64 1) s max now dl idle hend te sawCL cl)
                   | false =>
                       (match (u64eq fact factNow) motive (λ _ → Out)
                         | true => quiet (toU64 0)
@@ -1164,9 +1173,9 @@ def owe400 : run St :=
 def repGet : run St :=
   take sawGet
 
-def line-more : evidence {sawLine ≡ more : Out} := refl
+def line-more : evidence {sawLine ≡ parked lineBuf : Out} := refl
 
-def headers-more : evidence {sawHdr ≡ more : Out} := refl
+def headers-more : evidence {sawHdr ≡ parked hdrBuf : Out} := refl
 
 def get-reply : evidence {sawGet ≡ reply (toU64 0) (headerEnd getBuf) (toU64 0) (toU64 0) (toU64 0) : Out} := refl
 
@@ -1480,7 +1489,7 @@ def pipe-full-again : evidence {pipeAgain ≡ reply (toU64 0) (headerEnd getBuf)
 
 def pipe-again-differs : evidence {u64eq (spanOf pipeAgain) (spanOf pipeTail) ≡ false : Bool} := refl
 
-def pipe-partial : evidence {step0 (take sawPipe) factWrote pipePart max10 (toU64 4) (toU64 4) ≡ more : Out} := refl
+def pipe-partial : evidence {step0 (take sawPipe) factWrote pipePart max10 (toU64 4) (toU64 4) ≡ parked lineBuf : Out} := refl
 
 def frame-get : evidence {framedEnd getBuf ≡ sliceLen getBuf : U64} := refl
 
@@ -1513,7 +1522,7 @@ def idle-peer-get : evidence {step0 idleSt factPeer getBuf max10 (toU64 0) (toU6
 
 def idle-second : evidence {step0 idleSt factBytes getBuf max10 (toU64 0) (toU64 0) ≡ reply (toU64 0) (headerEnd getBuf) (toU64 0) (toU64 0) (toU64 0) : Out} := refl
 
-def idle-partial : evidence {step0 idleSt factBytes lineBuf max10 (toU64 0) (toU64 0) ≡ more : Out} := refl
+def idle-partial : evidence {step0 idleSt factBytes lineBuf max10 (toU64 0) (toU64 0) ≡ parked lineBuf : Out} := refl
 
 def nowBefore : run Out :=
   stepFact readSt factNow getBuf max10 (toU64 0) (toU64 0) (toU64 1000) (toU64 61000) (toU64 60000)
@@ -1617,7 +1626,7 @@ def leftover-bytes : evidence {step0 leftoverSt factBytes getBuf max10 (toU64 0)
 def leftoverWake : run Out :=
   stepFact (take sawPipe) factWrote pipePart max10 (toU64 4) (toU64 4) (toU64 1000) (toU64 0) (toU64 60000)
 
-def leftover-wake : evidence {leftoverWake ≡ moreAt (toU64 1000) (toU64 0) (toU64 60000) (toU64 0) (toU64 0) (toU64 0) (toU64 0) : Out} := refl
+def leftover-wake : evidence {leftoverWake ≡ moreAt (toU64 1000) (toU64 0) (toU64 60000) (toU64 0) (packCur (scan lineBuf) (sliceLen lineBuf)) (packFl (scan lineBuf)) (scanCL (scan lineBuf)) : Out} := refl
 
 def leftoverKeep : run Out :=
   stepFact (take sawPipe) factWrote pipePart max10 (toU64 4) (toU64 4) (toU64 1000) (toU64 424242) (toU64 60000)
@@ -1717,3 +1726,26 @@ def facts-idle : evidence {teOf idle ≡ toU64 0 : U64} := refl
 def facts-pipe-done : evidence {teOf pipeTail ≡ toU64 0 : U64} := refl
 
 def facts-pipe-done-cl : evidence {clOf pipeTail ≡ toU64 0 : U64} := refl
+
+-- Two reads of one request, the second buffer the whole accumulation,
+-- agree with one read of that whole buffer. The split sits inside
+-- the closing CRLF CRLF, so the stored cursor has not seen the end.
+-- dripPre, dripCr and dripFull are the request book.
+def drip1 : run Out :=
+  step0 readSt factBytes dripPre max10 (toU64 0) (toU64 0)
+
+def drip2 : run Out :=
+  step0 (take drip1) factBytes dripFull max10 (toU64 0) (toU64 0)
+
+def dripOnce : run Out :=
+  step0 readSt factBytes dripFull max10 (toU64 0) (toU64 0)
+
+def dripCr1 : run Out :=
+  step0 readSt factBytes dripCr max10 (toU64 0) (toU64 0)
+
+def dripCr2 : run Out :=
+  step0 (take dripCr1) factBytes dripFull max10 (toU64 0) (toU64 0)
+
+def drip-resume : evidence {drip2 ≡ dripOnce : Out} := refl
+
+def drip-split : evidence {dripCr2 ≡ dripOnce : Out} := refl
