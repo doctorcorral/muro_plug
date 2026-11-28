@@ -219,6 +219,38 @@ defmodule MuroPlug.HTTPTest do
     assert closed?(s)
   end
 
+  test "400 on a header name with a space and the connection closes", %{port: port} do
+    assert_bad(port, "GET / HTTP/1.1\r\nHost: h\r\nX A: b\r\n\r\n")
+  end
+
+  test "400 on a header name with @ and the connection closes", %{port: port} do
+    assert_bad(port, "GET / HTTP/1.1\r\nHost: h\r\nX@A: b\r\n\r\n")
+  end
+
+  test "400 on an empty header name and the connection closes", %{port: port} do
+    assert_bad(port, "GET / HTTP/1.1\r\nHost: h\r\n: v\r\n\r\n")
+  end
+
+  test "400 on whitespace before the colon and the connection closes", %{port: port} do
+    assert_bad(port, "GET / HTTP/1.1\r\nHost : h\r\n\r\n")
+  end
+
+  test "400 on NUL in a header value and the connection closes", %{port: port} do
+    assert_bad(port, "GET / HTTP/1.1\r\nHost: h\r\nX-A: b" <> <<0>> <> "c\r\n\r\n")
+  end
+
+  test "400 on a CTL byte in a header value and the connection closes", %{port: port} do
+    assert_bad(port, "GET / HTTP/1.1\r\nHost: h\r\nX-A: b" <> <<1>> <> "c\r\n\r\n")
+  end
+
+  test "400 on a bare CR in a header value and the connection closes", %{port: port} do
+    assert_bad(port, "GET / HTTP/1.1\r\nHost: h\r\nX-A: b\rc\r\n\r\n")
+  end
+
+  test "400 on NUL in the request target and the connection closes", %{port: port} do
+    assert_bad(port, "GET /hel" <> <<0>> <> "lo HTTP/1.1\r\nHost: h\r\n\r\n")
+  end
+
   test "400 on a malformed request line", %{port: port} do
     assert request(port, "GET/HTTP/1.1\r\nHost: h\r\n\r\n").status == 400
   end
@@ -562,5 +594,14 @@ defmodule MuroPlug.HTTPTest do
 
     def call(conn, {opts, app, test}),
       do: conn |> Plug.Conn.put_private(:test, test) |> app.call(opts)
+  end
+
+  defp assert_bad(port, raw) do
+    s = connect(port)
+    :ok = :gen_tcp.send(s, raw)
+    {:ok, r, ""} = read(s)
+    assert r.status == 400
+    assert header(r, "connection") == "close"
+    assert closed?(s)
   end
 end

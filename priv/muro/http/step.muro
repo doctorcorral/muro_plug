@@ -1208,6 +1208,41 @@ def owe-gzip : evidence {sawGzip ≡ owe (toU64 501) (headerEnd gzipBuf) (toU64 
 
 def owe-400 : evidence {sawBad ≡ owe (toU64 400) (headerEnd badBuf) (toU64 0) (toU64 0) (toU64 0) : Out} := refl
 
+def sawNameSpace : run Out :=
+  step0 readSt factBytes badNameSp max10 (toU64 0) (toU64 0)
+
+def owe-name-space : evidence {sawNameSpace ≡ owe (toU64 400) (headerEnd badNameSp) (toU64 0) (toU64 0) (toU64 0) : Out} := refl
+
+def sawNameAt : run Out :=
+  step0 readSt factBytes badNameAt max10 (toU64 0) (toU64 0)
+
+def owe-name-at : evidence {sawNameAt ≡ owe (toU64 400) (headerEnd badNameAt) (toU64 0) (toU64 0) (toU64 0) : Out} := refl
+
+def sawNameEmpty : run Out :=
+  step0 readSt factBytes badNameEmpty max10 (toU64 0) (toU64 0)
+
+def owe-name-empty : evidence {sawNameEmpty ≡ owe (toU64 400) (headerEnd badNameEmpty) (toU64 0) (toU64 0) (toU64 0) : Out} := refl
+
+def sawValNul : run Out :=
+  step0 readSt factBytes badValNul max10 (toU64 0) (toU64 0)
+
+def owe-value-nul : evidence {sawValNul ≡ owe (toU64 400) (headerEnd badValNul) (toU64 0) (toU64 0) (toU64 0) : Out} := refl
+
+def sawValCtl : run Out :=
+  step0 readSt factBytes badValCtl max10 (toU64 0) (toU64 0)
+
+def owe-value-ctl : evidence {sawValCtl ≡ owe (toU64 400) (headerEnd badValCtl) (toU64 0) (toU64 0) (toU64 0) : Out} := refl
+
+def sawValCr : run Out :=
+  step0 readSt factBytes badValCr max10 (toU64 0) (toU64 0)
+
+def owe-value-cr : evidence {sawValCr ≡ owe (toU64 400) (headerEnd badValCr) (toU64 0) (toU64 0) (toU64 0) : Out} := refl
+
+def sawTargetNul : run Out :=
+  step0 readSt factBytes badTargetNul max10 (toU64 0) (toU64 0)
+
+def owe-target-nul : evidence {sawTargetNul ≡ owe (toU64 400) (headerEnd badTargetNul) (toU64 0) (toU64 0) (toU64 0) : Out} := refl
+
 def owe-400-host : evidence {sawNoHost ≡ owe (toU64 400) (headerEnd noHost) (toU64 0) (toU64 0) (toU64 0) : Out} := refl
 
 def accept-read : evidence {sawAccept ≡ more : Out} := refl
