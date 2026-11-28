@@ -31,6 +31,10 @@ defmodule MuroPlug.WebSocket.Connection do
     terminate?: false,
     buf: <<>>,
     frag: nil,
+    # Bytes of a text code point split across fragments. At most three.
+    # A fragment that cannot continue a valid UTF-8 sequence closes
+    # with 1007 before the rest of the message arrives.
+    utf_rest: <<>>,
     phase: :open
   ]
 
@@ -246,14 +250,22 @@ defmodule MuroPlug.WebSocket.Connection do
       too_big?(size, conn.max_message) ->
         fail(1009, :message_too_big, socket, conn)
 
-      fin ->
-        message(op, IO.iodata_to_binary(Enum.reverse([data | chunks])), rsv1, socket, %{
-          conn
-          | frag: nil
-        })
-
       true ->
-        {:continue, %{conn | frag: chunk(op, [data | chunks], n + 1, size, rsv1)}}
+        case accept_text(op, data, rsv1, fin, conn) do
+          :error ->
+            fail(1007, :invalid_utf8, socket, conn)
+
+          {:ok, conn} ->
+            if fin do
+              message(op, IO.iodata_to_binary(Enum.reverse([data | chunks])), rsv1, socket, %{
+                conn
+                | frag: nil,
+                  utf_rest: <<>>
+              })
+            else
+              {:continue, %{conn | frag: chunk(op, [data | chunks], n + 1, size, rsv1)}}
+            end
+        end
     end
   end
 
@@ -278,10 +290,46 @@ defmodule MuroPlug.WebSocket.Connection do
     end
   end
 
+  # Uncompressed text is checked as each fragment arrives. A trailing
+  # code point that still needs bytes is kept in `utf_rest`. A sequence
+  # that cannot be valid UTF-8 fails here, so the peer does not wait
+  # for the rest of the message. Compressed text is inflated with the
+  # finished message, then checked in `check_utf8`.
+  defp accept_text(op, data, rsv1, fin?, conn) do
+    if op == :text and rsv1 == false and conn.utf8 do
+      feed_utf8(conn, data, fin?)
+    else
+      {:ok, conn}
+    end
+  end
+
+  defp feed_utf8(%{utf_rest: rest} = conn, data, fin?) do
+    case :unicode.characters_to_binary(rest <> data, :utf8, :utf8) do
+      bin when is_binary(bin) ->
+        {:ok, %{conn | utf_rest: <<>>}}
+
+      {:incomplete, _good, tail} ->
+        if fin?, do: :error, else: {:ok, %{conn | utf_rest: tail}}
+
+      {:error, _good, _rest} ->
+        :error
+    end
+  end
+
   defp fragment(op, data, rsv1, socket, conn) do
-    if too_big?(byte_size(data), conn.max_message),
-      do: fail(1009, :message_too_big, socket, conn),
-      else: {:continue, %{conn | frag: {op, [data], 1, byte_size(data), rsv1}}}
+    cond do
+      too_big?(byte_size(data), conn.max_message) ->
+        fail(1009, :message_too_big, socket, conn)
+
+      true ->
+        case accept_text(op, data, rsv1, false, conn) do
+          {:ok, conn} ->
+            {:continue, %{conn | frag: {op, [data], 1, byte_size(data), rsv1}}}
+
+          :error ->
+            fail(1007, :invalid_utf8, socket, conn)
+        end
+    end
   end
 
   # A fragmented message is {opcode, chunks newest first, chunk count,

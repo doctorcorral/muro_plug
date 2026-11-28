@@ -462,6 +462,8 @@ defmodule MuroPlug.WebSocketTest do
                frame(:text, <<0xE2, 0x82>>, fin: false) <>
                  frame(:continuation, <<0x28>>)
            ), 1007},
+          {"invalid UTF-8 in the first fragment only",
+           quote(do: frame(:text, <<0xFF>>, fin: false)), 1007},
           {"a 1-byte close", quote(do: frame(:close, <<3>>)), 1002},
           {"close code 999", quote(do: frame(:close, <<999::16>>)), 1002},
           {"close code 1004", quote(do: frame(:close, <<1004::16>>)), 1002},
@@ -491,6 +493,24 @@ defmodule MuroPlug.WebSocketTest do
       assert {1009, ""} = close_frame(s)
       assert closed?(s)
       assert_receive {:terminate, {:error, :frame_too_big}}
+    end
+
+    test "a code point split across fragments is one text message", ctx do
+      %{s: s} = up(ctx)
+      :ok = send_frame(s, :text, <<0xE2, 0x82>>, fin: false)
+      :ok = send_frame(s, :ping, "z")
+      assert {:pong, "z", _} = next(s)
+      :ok = send_frame(s, :continuation, <<0xAC>>)
+      assert {:text, "€", _} = next(s)
+    end
+
+    test "a bad second fragment closes 1007 without waiting for fin", ctx do
+      %{s: s} = up(ctx)
+      :ok = send_frame(s, :text, <<0xE2, 0x82>>, fin: false)
+      :ok = send_frame(s, :continuation, <<0x28>>, fin: false)
+      assert {1007, ""} = close_frame(s)
+      assert closed?(s)
+      assert_receive {:terminate, {:error, :invalid_utf8}}
     end
 
     test "a fragmented message past max_message_size closes with 1009", ctx do
