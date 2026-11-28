@@ -26,7 +26,7 @@ defmodule MuroPlug.MixProject do
 
   defp deps do
     [
-      {:muro, "~> 0.22.53"},
+      {:muro, "~> 0.22.52"},
       {:thousand_island, "~> 1.0"},
       {:plug, "~> 1.16"},
       {:websock, "~> 0.5"},
