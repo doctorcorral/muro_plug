@@ -1260,6 +1260,10 @@ def fin-empty : evidence {sawFinEmpty ≡ quiet (toU64 0) : Out} := refl
 
 def fin-partial : evidence {sawFinPartial ≡ owe (toU64 400) (toU64 0) (toU64 0) (toU64 0) (toU64 0) : Out} := refl
 
+-- sawLine parked packCur, packFl, and scanCL. A later FIN on that
+-- same partial header owes 400 with te, sawCL, and cl cleared.
+def parked-peer : evidence {step0 (take sawLine) factPeer lineBuf max10 (toU64 0) (toU64 0) ≡ owe (toU64 400) (toU64 0) (toU64 0) (toU64 0) (toU64 0) : Out} := refl
+
 def fin-oversize : evidence {sawFinOver ≡ owe (toU64 400) (headerEnd tooBig) (toU64 0) (toU64 1) (toU64 100) : Out} := refl
 
 def chunk-more : evidence {sawChunk ≡ moreEnd (headerEnd chunkBuf) (toU64 1) (toU64 0) (toU64 0) : Out} := refl
