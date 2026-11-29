@@ -33,7 +33,11 @@ defmodule MuroPlug.WebSocket do
       message, in octets (or `:infinity`); larger closes with 1009.
       Defaults to the `:max_frame_size` value.
     * `:validate_utf8` — check that text messages and close reasons are
-      UTF-8 (1007 when not). Defaults to `true`.
+      UTF-8 (1007 when not). Uncompressed text is checked as each
+      fragment arrives and as payload bytes of a frame arrive: a
+      prefix that cannot be valid UTF-8 closes before the rest of the
+      frame. Compressed text is checked after inflate. Defaults to
+      `true`.
     * `:close_timeout` — after the server sends a close frame, how long
       to wait for the client's close before dropping the socket.
       Defaults to `5_000`.

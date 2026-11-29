@@ -18,24 +18,58 @@ defmodule MuroPlug.WebSocket.Frame do
   """
   @spec parse(binary(), non_neg_integer() | :infinity) ::
           {:ok, frame(), binary()} | :more | error()
-  def parse(<<fin::1, rsv::3, op::4, mask::1, len7::7, rest::binary>>, max) do
+  def parse(buf, max) do
+    case header(buf, max) do
+      {:ok, fin, opcode, rsv1, len, key, have} when byte_size(have) >= len ->
+        <<payload::binary-size(^len), tail::binary>> = have
+        {:ok, {fin, opcode, unmask(payload, key), rsv1}, tail}
+
+      {:ok, _, _, _, _, _, _} ->
+        :more
+
+      other ->
+        other
+    end
+  end
+
+  @doc """
+  The header is complete and the payload is not. `have` is the masked
+  payload octets present, shorter than `len`. The mask `key` cycles
+  from payload offset 0.
+  """
+  @spec partial(binary(), non_neg_integer() | :infinity) ::
+          {:ok, {boolean(), opcode(), boolean(), non_neg_integer(), <<_::32>>, binary()}}
+          | :more
+          | error()
+  def partial(buf, max) do
+    case header(buf, max) do
+      {:ok, fin, opcode, rsv1, len, key, have} when byte_size(have) < len ->
+        {:ok, {fin, opcode, rsv1, len, key, have}}
+
+      {:ok, _, _, _, _, _, _} ->
+        :more
+
+      other ->
+        other
+    end
+  end
+
+  defp header(<<fin::1, rsv::3, op::4, mask::1, len7::7, rest::binary>>, max) do
     with {:ok, opcode} <- opcode(op),
          {:ok, rsv1} <- rsv(rsv),
          :ok <- masked(mask),
          {:ok, len, rest} <- payload_length(len7, rest),
          :ok <- control(opcode, fin, len),
-         :ok <- fits(len, max) do
-      case rest do
-        <<key::binary-size(4), payload::binary-size(^len), tail::binary>> ->
-          {:ok, {fin == 1, opcode, unmask(payload, key), rsv1}, tail}
-
-        _ ->
-          :more
-      end
+         :ok <- fits(len, max),
+         {:ok, key, have} <- mask_key(rest) do
+      {:ok, fin == 1, opcode, rsv1, len, key, have}
     end
   end
 
-  def parse(_buf, _max), do: :more
+  defp header(_buf, _max), do: :more
+
+  defp mask_key(<<key::binary-size(4), have::binary>>), do: {:ok, key, have}
+  defp mask_key(_rest), do: :more
 
   defp opcode(0x0), do: {:ok, :continuation}
   defp opcode(0x1), do: {:ok, :text}
@@ -88,6 +122,25 @@ defmodule MuroPlug.WebSocket.Frame do
   def unmask(<<>>, _key), do: <<>>
 
   def unmask(payload, <<_::32>> = key) do
+    unmask_at(payload, key, 0)
+  end
+
+  @doc """
+  XOR `payload` with the 4-octet `key`, starting at payload offset `at`.
+  The key cycles, so octet `at + i` uses `key` octet `rem(at + i, 4)`.
+  """
+  @spec unmask_at(binary(), <<_::32>>, non_neg_integer()) :: binary()
+  def unmask_at(<<>>, _key, _at), do: <<>>
+
+  def unmask_at(payload, <<a, b, c, d>>, at) do
+    key =
+      case rem(at, 4) do
+        0 -> <<a, b, c, d>>
+        1 -> <<b, c, d, a>>
+        2 -> <<c, d, a, b>>
+        3 -> <<d, a, b, c>>
+      end
+
     n = byte_size(payload)
     :crypto.exor(payload, binary_part(:binary.copy(key, div(n + 3, 4)), 0, n))
   end
