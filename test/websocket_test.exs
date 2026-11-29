@@ -456,12 +456,18 @@ defmodule MuroPlug.WebSocketTest do
           {"a 64-bit length with the high bit set", quote(do: <<0x82, 0xFF, 1::1, 0::63, 0::32>>),
            1002},
           {"invalid UTF-8 text", quote(do: frame(:text, <<0xC3, 0x28>>)), 1007},
+          {"UTF-8 above U+10FFFF", quote(do: frame(:text, <<0xF4, 0x90, 0x80, 0x80>>)), 1007},
+          {"an overlong 2-byte sequence", quote(do: frame(:text, <<0xC0, 0xAF>>)), 1007},
+          {"an overlong 3-byte sequence", quote(do: frame(:text, <<0xE0, 0x80, 0xAF>>)), 1007},
+          {"a UTF-16 surrogate", quote(do: frame(:text, <<0xED, 0xA0, 0x80>>)), 1007},
           {"invalid UTF-8 across fragments",
            quote(
              do:
                frame(:text, <<0xE2, 0x82>>, fin: false) <>
                  frame(:continuation, <<0x28>>)
            ), 1007},
+          {"invalid UTF-8 in the first fragment only",
+           quote(do: frame(:text, <<0xFF>>, fin: false)), 1007},
           {"a 1-byte close", quote(do: frame(:close, <<3>>)), 1002},
           {"close code 999", quote(do: frame(:close, <<999::16>>)), 1002},
           {"close code 1004", quote(do: frame(:close, <<1004::16>>)), 1002},
@@ -491,6 +497,171 @@ defmodule MuroPlug.WebSocketTest do
       assert {1009, ""} = close_frame(s)
       assert closed?(s)
       assert_receive {:terminate, {:error, :frame_too_big}}
+    end
+
+    test "a code point split across fragments is one text message", ctx do
+      %{s: s} = up(ctx)
+      :ok = send_frame(s, :text, <<0xE2, 0x82>>, fin: false)
+      :ok = send_frame(s, :ping, "z")
+      assert {:pong, "z", _} = next(s)
+      :ok = send_frame(s, :continuation, <<0xAC>>)
+      assert {:text, "€", _} = next(s)
+    end
+
+    test "a bad second fragment closes 1007 without waiting for fin", ctx do
+      %{s: s} = up(ctx)
+      :ok = send_frame(s, :text, <<0xE2, 0x82>>, fin: false)
+      :ok = send_frame(s, :continuation, <<0x28>>, fin: false)
+      assert {1007, ""} = close_frame(s)
+      assert closed?(s)
+      assert_receive {:terminate, {:error, :invalid_utf8}}
+    end
+
+    # κόσμε, the Autobahn 6.4 text prefix.
+    @kosme <<0xCE, 0xBA, 0xE1, 0xBD, 0xB9, 0xCF, 0x83, 0xCE, 0xBC, 0xCE, 0xB5>>
+
+    test "a bad fragment closes 1007 before the next fragment (6.4.1)", ctx do
+      %{s: s} = up(ctx)
+      :ok = send_frame(s, :text, @kosme, fin: false)
+      :ok = send_frame(s, :continuation, <<0xF4, 0x90, 0x80, 0x80>>, fin: false)
+      assert {1007, ""} = close_frame(s)
+      assert closed?(s)
+      assert_receive {:terminate, {:error, :invalid_utf8}}
+    end
+
+    test "F4 in one fragment and 90 in the next closes 1007 (6.4.2)", ctx do
+      %{s: s} = up(ctx)
+      :ok = send_frame(s, :text, @kosme <> <<0xF4>>, fin: false)
+      :ok = send_frame(s, :continuation, <<0x90>>, fin: false)
+      assert {1007, ""} = close_frame(s)
+      assert closed?(s)
+      assert_receive {:terminate, {:error, :invalid_utf8}}
+    end
+
+    test "one frame chopped through F4 90 80 80 closes 1007 before the tail (6.4.3)", ctx do
+      %{s: s} = up(ctx)
+      payload = @kosme <> <<0xF4, 0x90, 0x80, 0x80>> <> "edited"
+      <<pre::binary-size(17), bad::binary-size(4), tail::binary>> = frame(:text, payload)
+      :ok = TestClient.send_bytes(s, pre)
+      assert {:error, :timeout, <<>>} = recv(s, <<>>, 300)
+      :ok = TestClient.send_bytes(s, bad)
+      assert {1007, ""} = close_frame(s)
+      assert byte_size(tail) == 6
+      assert closed?(s)
+      assert_receive {:terminate, {:error, :invalid_utf8}}
+    end
+
+    test "one frame chopped on F4 90 closes 1007 before the tail (6.4.4)", ctx do
+      %{s: s} = up(ctx)
+      payload = @kosme <> <<0xF4, 0x90, 0x80, 0x80>> <> "edited"
+      <<pre::binary-size(18), bad::binary-size(1), tail::binary>> = frame(:text, payload)
+      :ok = TestClient.send_bytes(s, pre)
+      assert {:error, :timeout, <<>>} = recv(s, <<>>, 300)
+      :ok = TestClient.send_bytes(s, bad)
+      assert {1007, ""} = close_frame(s)
+      assert byte_size(tail) == 8
+      assert closed?(s)
+      assert_receive {:terminate, {:error, :invalid_utf8}}
+    end
+
+    test "overlong and surrogate prefixes close 1007 before the rest of the frame", ctx do
+      for {payload, ok_at, bad_at} <- [
+            {<<0xC0, 0xAF, 0x21>>, 0, 1},
+            {<<0xE0, 0x80, 0xAF, 0x21>>, 1, 2},
+            {<<0xED, 0xA0, 0x80, 0x21>>, 1, 2},
+            {<<0xF4, 0x90, 0x80, 0x80, 0x21>>, 1, 2},
+            {<<"hello", 0xC0, 0x21>>, 5, 6}
+          ] do
+        %{s: s} = up(ctx)
+        bin = frame(:text, payload)
+        pre_n = 6 + ok_at
+        bad_n = bad_at - ok_at
+        <<pre::binary-size(^pre_n), bad::binary-size(^bad_n), tail::binary>> = bin
+
+        if ok_at > 0 do
+          :ok = TestClient.send_bytes(s, pre)
+          assert {:error, :timeout, <<>>} = recv(s, <<>>, 300)
+          :ok = TestClient.send_bytes(s, bad)
+        else
+          :ok = TestClient.send_bytes(s, pre <> bad)
+        end
+
+        assert {1007, ""} = close_frame(s)
+        assert tail != <<>>
+        assert closed?(s)
+        assert_receive {:terminate, {:error, :invalid_utf8}}
+      end
+    end
+
+    test "the same overlong and surrogate prefixes close 1007 as fragments", ctx do
+      for prefix <- [<<0xC0>>, <<0xE0, 0x80>>, <<0xED, 0xA0>>] do
+        %{s: s} = up(ctx)
+        :ok = send_frame(s, :text, prefix, fin: false)
+        assert {1007, ""} = close_frame(s)
+        assert closed?(s)
+        assert_receive {:terminate, {:error, :invalid_utf8}}
+      end
+    end
+
+    test "F4 alone stays open and 90 in the next fragment closes 1007", ctx do
+      %{s: s} = up(ctx)
+      :ok = send_frame(s, :text, <<0xF4>>, fin: false)
+      assert {:error, :timeout, <<>>} = recv(s, <<>>, 300)
+      :ok = send_frame(s, :continuation, <<0x90>>, fin: false)
+      assert {1007, ""} = close_frame(s)
+      assert closed?(s)
+      assert_receive {:terminate, {:error, :invalid_utf8}}
+    end
+
+    test "a valid code point split inside one text frame is delivered", ctx do
+      %{s: s} = up(ctx)
+      <<pre::binary-size(7), tail::binary>> = frame(:text, <<0xE2, 0x82, 0xAC>>)
+      :ok = TestClient.send_bytes(s, pre)
+      assert {:error, :timeout, <<>>} = recv(s, <<>>, 300)
+      :ok = TestClient.send_bytes(s, tail)
+      assert {:text, "€", _} = next(s)
+    end
+
+    test "a text payload chopped one byte at a time echoes", ctx do
+      %{s: s} = up(ctx)
+      <<head::binary-size(6), payload::binary>> = frame(:text, "hello")
+      :ok = TestClient.send_bytes(s, head)
+
+      for <<b <- payload>> do
+        :ok = TestClient.send_bytes(s, <<b>>)
+      end
+
+      assert {:text, "hello", _} = next(s)
+    end
+
+    test "U+10FFFF split inside one frame is delivered", ctx do
+      %{s: s} = up(ctx)
+      payload = <<0xF4, 0x8F, 0xBF, 0xBF>>
+      <<pre::binary-size(8), tail::binary>> = frame(:text, payload)
+      :ok = TestClient.send_bytes(s, pre)
+      assert {:error, :timeout, <<>>} = recv(s, <<>>, 300)
+      :ok = TestClient.send_bytes(s, tail)
+      assert {:text, ^payload, _} = next(s)
+    end
+
+    test "validate_utf8: false delivers a chopped invalid text frame", ctx do
+      %{s: s} = up(ctx, "/nocheck")
+      payload = <<0xF4, 0x90, 0x80, 0x80>>
+      <<pre::binary-size(8), tail::binary>> = frame(:text, payload)
+      :ok = TestClient.send_bytes(s, pre)
+      assert {:error, :timeout, <<>>} = recv(s, <<>>, 300)
+      :ok = TestClient.send_bytes(s, tail)
+      assert {:text, ^payload, _} = next(s)
+    end
+
+    test "a chopped binary frame is not a UTF-8 error", ctx do
+      %{s: s} = up(ctx)
+      payload = <<0xF4, 0x90, 0x80, 0x80>>
+      <<pre::binary-size(8), tail::binary>> = frame(:binary, payload)
+      :ok = TestClient.send_bytes(s, pre)
+      assert {:error, :timeout, <<>>} = recv(s, <<>>, 300)
+      :ok = TestClient.send_bytes(s, tail)
+      assert {:binary, ^payload, _} = next(s)
     end
 
     test "a fragmented message past max_message_size closes with 1009", ctx do
@@ -942,6 +1113,22 @@ defmodule MuroPlug.WebSocketTest do
       :ok = send_frame(s, :text, raw, rsv: 4)
       assert {1007, ""} = close_frame(s)
       assert_receive {:terminate, {:error, :bad_deflate}}
+      close_z(z_out)
+    end
+
+    test "a chopped compressed text frame is checked after inflate", ctx do
+      %{s: s} = deflate_up(ctx)
+      z_in = inflate_stream()
+      z_out = deflate_stream()
+      bin = frame(:text, deflate(z_out, "hello"), rsv: 4)
+      # Header plus one payload byte. The deflate bytes are not text;
+      # a check before inflate would close here.
+      <<pre::binary-size(7), tail::binary>> = bin
+      :ok = TestClient.send_bytes(s, pre)
+      assert {:error, :timeout, <<>>} = recv(s, <<>>, 300)
+      :ok = TestClient.send_bytes(s, tail)
+      assert {:text, "hello", _} = next_inflated(s, z_in)
+      close_z(z_in)
       close_z(z_out)
     end
 

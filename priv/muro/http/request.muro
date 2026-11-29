@@ -833,14 +833,16 @@ def finishKnown : run Π (+ buf : Slice) → Π (+ i : U64) → Π (+ ls : U64) 
                               | true => nextLine i (expApply fl (valueSlice buf mark (contentEnd buf i ls))) cl aS aL
                               | false => nextLine i fl cl aS aL))))
 
--- RFC 9112: no whitespace between the field name and the colon.
--- A space or tab there must not be a Content-Length for one path
--- and a different length for the other. Bit 32 rejects the request.
--- The name is not classified, so the length is not recorded.
+-- RFC 9112 5.1: no whitespace between the field name and the colon,
+-- and the name is not empty. A space or tab there must not be a
+-- Content-Length for one path and a different length for the other.
+-- Bit 32 rejects the request. The name is not classified, so the
+-- length is not recorded. A non-empty name that is not a tchar
+-- token is rejected by headOk, once the header block has ended.
 def nameBare : run Π (+ buf : Slice) → Π (+ ls : U64) → Π (+ i : U64) → Bool :=
   λ (+ buf : Slice) → λ (+ ls : U64) → λ (+ i : U64) →
     match (u64nil (subi i ls)) motive (λ _ → Bool)
-      | true => true
+      | true => false
       | false =>
           and (not (leadWS (byteAt buf ls))) (not (trailWS (byteAt buf (subi i (toU64 1)))))
 
@@ -1383,6 +1385,108 @@ def chunkStatusAt : run Π (+ hend : U64) → Π (+ s : Slice) → Status :=
                         | true => status-ok
                         | false => status-need-more)))
 
+-- Field names are non-empty tchar tokens (RFC 9110 5.6.2). A field
+-- value is VCHAR, SP, HTAB, or obs-text (RFC 9110 5.5): NUL and any
+-- other CTL reject the block, and so does a CR that is not the CR of
+-- CRLF (RFC 9112 2.2). The request line rejects CTL as well, so a NUL
+-- in the target is malformed. The walk is the header bytes only, and
+-- only once the blank line is present. It does not read the body.
+-- Phase 0 is the request line, 1 a field name, 2 a field value, and
+-- 3 the bytes after the blank line. Bit 4 is a pending CR. Bit 8
+-- rejects. The name length sits above those four bits.
+def isCtl : run Π (+ b : U8) → Bool :=
+  λ (+ b : U8) →
+    or (u8eq b (toU8 127)) (u8lt b (toU8 32))
+
+def hdPh : run Π (a : U64) → U64 :=
+  λ (a : U64) → andi a (toU64 3)
+
+def hdN : run Π (a : U64) → U64 :=
+  λ (a : U64) →
+    match (divi a (toU64 16)) motive (λ _ → U64)
+      | wsome q => q
+      | wnone => toU64 0
+
+def hdSetPh : run Π (a : U64) → Π (ph : U64) → U64 :=
+  λ (a : U64) → λ (ph : U64) →
+    ori (andi a (noti (toU64 3))) ph
+
+def hdSetN : run Π (a : U64) → Π (n : U64) → U64 :=
+  λ (a : U64) → λ (n : U64) →
+    ori (andi a (toU64 15)) (muli n (toU64 16))
+
+def hdEndLine : run Π (+ a : U64) → U64 :=
+  λ (+ a : U64) →
+    match (u64eq (hdPh a) (toU64 0)) motive (λ _ → U64)
+      | true => hdSetN (hdSetPh (noBit a (toU64 4)) (toU64 1)) (toU64 0)
+      | false =>
+          (match (u64eq (hdPh a) (toU64 2)) motive (λ _ → U64)
+            | true => hdSetN (hdSetPh (noBit a (toU64 4)) (toU64 1)) (toU64 0)
+            | false =>
+                (match (u64eq (hdPh a) (toU64 1)) motive (λ _ → U64)
+                  | true =>
+                      (match (u64nil (hdN a)) motive (λ _ → U64)
+                        | true => hdSetN (hdSetPh (noBit a (toU64 4)) (toU64 3)) (toU64 0)
+                        | false => withBit (noBit a (toU64 4)) (toU64 8))
+                  | false => noBit a (toU64 4)))
+
+def hdSee : run Π (+ b : U8) → Π (+ a : U64) → U64 :=
+  λ (+ b : U8) → λ (+ a : U64) →
+    match (or (has a (toU64 8)) (u64eq (hdPh a) (toU64 3))) motive (λ _ → U64)
+      | true => a
+      | false =>
+          (match (u64eq (hdPh a) (toU64 1)) motive (λ _ → U64)
+            | true =>
+                (match (u8eq b (toU8 58)) motive (λ _ → U64)
+                  | true =>
+                      (match (u64nil (hdN a)) motive (λ _ → U64)
+                        | true => withBit a (toU64 8)
+                        | false => hdSetN (hdSetPh a (toU64 2)) (toU64 0))
+                  | false =>
+                      (match (isTchar b) motive (λ _ → U64)
+                        | true => hdSetN a (addi (hdN a) (toU64 1))
+                        | false => withBit a (toU64 8)))
+            | false =>
+                (match (isCtl b) motive (λ _ → U64)
+                  | true =>
+                      (match (and (u64eq (hdPh a) (toU64 2)) (u8eq b (toU8 9))) motive (λ _ → U64)
+                        | true => a
+                        | false => withBit a (toU64 8))
+                  | false => a))
+
+def hdByte : run Π (+ b : U8) → Π (+ a : U64) → U64 :=
+  λ (+ b : U8) → λ (+ a : U64) →
+    match (has a (toU64 8)) motive (λ _ → U64)
+      | true => a
+      | false =>
+          (match (has a (toU64 4)) motive (λ _ → U64)
+            | true =>
+                (match (u8eq b (toU8 10)) motive (λ _ → U64)
+                  | true => hdEndLine a
+                  | false => hdSee b (withBit (noBit a (toU64 4)) (toU64 8)))
+            | false =>
+                (match (u8eq b (toU8 13)) motive (λ _ → U64)
+                  | true => withBit a (toU64 4)
+                  | false => hdSee b a))
+
+def hdFold : run Π (+ s : Slice) → U64 :=
+  λ (+ s : Slice) →
+    sliceFold U64 (toU64 0)
+      (λ (b : U8) → λ (_r : Slice) → λ (a : U64) → hdByte b a)
+      s
+
+def hdFinish : run Π (+ a : U64) → U64 :=
+  λ (+ a : U64) →
+    match (has a (toU64 4)) motive (λ _ → U64)
+      | true => withBit a (toU64 8)
+      | false => a
+
+def headOk : run Π (+ s : Slice) → Bool :=
+  λ (+ s : Slice) →
+    match (headersDone s) motive (λ _ → Bool)
+      | true => not (has (hdFinish (hdFold (slice s (toU64 0) (headerEnd s)))) (toU64 8))
+      | false => true
+
 def statusOfAt : run Π (+ hend : U64) → Π (+ st : HSt) → Π (+ s : Slice) → Status :=
   λ (+ hend : U64) → λ (+ st : HSt) → λ (+ s : Slice) →
     match (has (scanFl st) (toU64 8192)) motive (λ _ → Status)
@@ -1395,7 +1499,7 @@ def statusOfAt : run Π (+ hend : U64) → Π (+ st : HSt) → Π (+ s : Slice) 
                   | false =>
                       (match (lineOk s) motive (λ _ → Status)
                         | true =>
-                            (match (headersOkSt st) motive (λ _ → Status)
+                            (match (and (headersOkSt st) (headOk s)) motive (λ _ → Status)
                               | true =>
                                   (match (or (methodBad s) (or (teBadSt st) (hostBadSt st s))) motive (λ _ → Status)
                                     | true => status-malformed
@@ -1540,7 +1644,7 @@ def statusOfSt : run Π (+ st : HSt) → Π (+ s : Slice) → Status :=
                   | false =>
                       (match (lineOk s) motive (λ _ → Status)
                         | true =>
-                            (match (headersOkSt st) motive (λ _ → Status)
+                            (match (and (headersOkSt st) (headOk s)) motive (λ _ → Status)
                               | true =>
                                   (match (or (methodBad s) (or (teBadSt st) (hostBadSt st s))) motive (λ _ → Status)
                                     | true => status-malformed
@@ -1801,6 +1905,61 @@ def te-ok : evidence {statusOf b"POST /p HTTP/1.1\r\nHost: t\r\nTransfer-Encodin
 def glued-bad : evidence {statusOf b"GET/feed HTTP/1.1\r\n\r\n" ≡ status-malformed : Status} := refl
 
 def host-missing : evidence {statusOf b"GET /health HTTP/1.1\r\n\r\n" ≡ status-malformed : Status} := refl
+
+def badNameSp : run Slice :=
+  b"GET / HTTP/1.1\r\nHost: t\r\nX A: b\r\n\r\n"
+
+def badNameAt : run Slice :=
+  b"GET / HTTP/1.1\r\nHost: t\r\nX@A: b\r\n\r\n"
+
+def badNameEmpty : run Slice :=
+  b"GET / HTTP/1.1\r\nHost: t\r\n: v\r\n\r\n"
+
+def badNameColon : run Slice :=
+  b"GET / HTTP/1.1\r\nHost : t\r\n\r\n"
+
+def badValNul : run Slice :=
+  b"GET / HTTP/1.1\r\nHost: t\r\nX-A: b\x00c\r\n\r\n"
+
+def badValCtl : run Slice :=
+  b"GET / HTTP/1.1\r\nHost: t\r\nX-A: b\x01c\r\n\r\n"
+
+def badValCr : run Slice :=
+  b"GET / HTTP/1.1\r\nHost: t\r\nX-A: b\rc\r\n\r\n"
+
+def badTargetNul : run Slice :=
+  b"GET /hel\x00lo HTTP/1.1\r\nHost: t\r\n\r\n"
+
+def okValTab : run Slice :=
+  b"GET / HTTP/1.1\r\nHost: t\r\nX-A:\tb\r\n\r\n"
+
+def okValObs : run Slice :=
+  b"GET / HTTP/1.1\r\nHost: t\r\nX-A: b\x80c\r\n\r\n"
+
+def okNameMark : run Slice :=
+  b"GET / HTTP/1.1\r\nHost: t\r\nX-A_b.y: z\r\n\r\n"
+
+def name-space : evidence {statusOf badNameSp ≡ status-malformed : Status} := refl
+
+def name-at : evidence {statusOf badNameAt ≡ status-malformed : Status} := refl
+
+def name-empty : evidence {statusOf badNameEmpty ≡ status-malformed : Status} := refl
+
+def name-before-colon : evidence {statusOf badNameColon ≡ status-malformed : Status} := refl
+
+def value-nul : evidence {statusOf badValNul ≡ status-malformed : Status} := refl
+
+def value-ctl : evidence {statusOf badValCtl ≡ status-malformed : Status} := refl
+
+def value-cr : evidence {statusOf badValCr ≡ status-malformed : Status} := refl
+
+def target-nul : evidence {statusOf badTargetNul ≡ status-malformed : Status} := refl
+
+def value-tab : evidence {statusOf okValTab ≡ status-ok : Status} := refl
+
+def value-obs : evidence {statusOf okValObs ≡ status-ok : Status} := refl
+
+def name-mark : evidence {statusOf okNameMark ≡ status-ok : Status} := refl
 
 def host-dup : evidence {statusOf b"GET /health HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n" ≡ status-malformed : Status} := refl
 
