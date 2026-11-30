@@ -61,11 +61,14 @@ defmodule MuroPlug.MixProject do
   end
 end
 
-# The emitter writes every helper as an exported function, so the Erlang
-# compiler will not inline them, and `lib/muro_plug/step.ex` must stay
-# the bytes `mix muro.gen` writes. This compiler loads that source,
-# inlines only the word-sized predicates, and replaces the beam. The
-# book still makes every HTTP decision.
+# OTP inlines a local call only when the module lists that function in
+# `@compile {:inline, ...}`. Inlining is off by default, and the emitter
+# writes no such attribute. `lib/muro_plug/step.ex` must stay the bytes
+# `mix muro.gen` writes. Listing a function still leaves its export, so
+# `Step.scanCL/1` and the other helpers stay callable from outside the
+# module. This compiler loads that source, inlines only the word-sized
+# predicates, and replaces the beam. The book still makes every HTTP
+# decision.
 defmodule Mix.Tasks.Compile.MuroStep do
   use Mix.Task.Compiler
 
@@ -109,6 +112,9 @@ defmodule Mix.Tasks.Compile.MuroStep do
     end
   end
 
+  @doc false
+  def inline, do: @inline
+
   @impl true
   def manifests, do: [manifest()]
 
@@ -149,12 +155,20 @@ defmodule Mix.Tasks.Compile.MuroStep do
   defp patched(src) do
     needle = "defmodule MuroPlug.Step do\n"
 
-    String.replace(
-      src,
-      needle,
-      needle <> "@compile {:inline, " <> inspect(@inline) <> "}\n",
-      global: false
-    )
+    case length(:binary.matches(src, needle)) do
+      1 ->
+        String.replace(
+          src,
+          needle,
+          needle <> "@compile {:inline, " <> inspect(@inline) <> "}\n"
+        )
+
+      count ->
+        Mix.raise("""
+        muro_step expected exactly one `defmodule MuroPlug.Step do` line in
+        #{src_path()}, found #{count}. Refusing to compile without the inline attribute.
+        """)
+    end
   end
 
   defp src_path, do: Path.join(__DIR__, "lib/muro_plug/step.ex")
