@@ -5,8 +5,15 @@ defmodule MuroPlug.StepInlineTest do
   use ExUnit.Case, async: true
 
   test "the compiled step beam has no local calls to the inlined helpers" do
-    path = :code.which(MuroPlug.Step)
-    assert is_list(path)
+    # `:code.which/1` is an empty path in the VM that just ran
+    # `Code.compile_string/2` (a fresh `mix test`). The beam on disk is
+    # the one the compiler wrote and the one a new VM loads.
+    path =
+      Mix.Project.compile_path()
+      |> Path.join("Elixir.MuroPlug.Step.beam")
+      |> String.to_charlist()
+
+    assert File.regular?(List.to_string(path))
 
     {:beam_file, MuroPlug.Step, _exports, _attrs, _compile, code} = :beam_disasm.file(path)
 
