@@ -42,8 +42,10 @@ defmodule MuroPlug.Book do
           wake: non_neg_integer(),
           keep: 0 | 1,
           hend: non_neg_integer(),
-          te: 0 | 1,
-          saw_cl: 0 | 1,
+          # 0 or 1 once headers are done. While the end is unknown the
+          # book stores a scan cursor here, with bit 63 set.
+          te: non_neg_integer(),
+          saw_cl: non_neg_integer(),
           cl: non_neg_integer()
         }
 

@@ -913,6 +913,167 @@ def scanAL : run Π (st : HSt) → U64 :=
     match st motive (λ _ → U64)
       | hst _i _ls _ph _fl _cl _aS aL _wh _mark => aL
 
+def scanI : run Π (st : HSt) → U64 :=
+  λ (st : HSt) →
+    match st motive (λ _ → U64)
+      | hst i _ls _ph _fl _cl _aS _aL _wh _mark => i
+
+def scanLS : run Π (st : HSt) → U64 :=
+  λ (st : HSt) →
+    match st motive (λ _ → U64)
+      | hst _i ls _ph _fl _cl _aS _aL _wh _mark => ls
+
+def scanMark : run Π (st : HSt) → U64 :=
+  λ (st : HSt) →
+    match st motive (λ _ → U64)
+      | hst _i _ls _ph _fl _cl _aS _aL _wh mark => mark
+
+def scanWh : run Π (st : HSt) → U64 :=
+  λ (st : HSt) →
+    match st motive (λ _ → U64)
+      | hst _i _ls _ph _fl _cl _aS _aL wh _mark => wh
+
+-- While hend is 0 the host's te and sawCL words hold a scan cursor,
+-- and cl holds the content-length accumulator. Bit 63 tags both words,
+-- so a stored framing fact of 0 or 1 is not a cursor. The mark uses
+-- bits 48-62, fifteen bits, and does not meet that tag. A word that
+-- does not fit, or a cursor past the current slice, is 0 and the next
+-- scan starts at byte 0.
+def cursorTag : run U64 :=
+  toU64 9223372036854775808
+
+def u64le : run Π (x : U64) → Π (y : U64) → Bool :=
+  λ (x : U64) → λ (y : U64) → not (u64lt y x)
+
+def wordQ : run Π (n : U64) → Π (d : U64) → U64 :=
+  λ (n : U64) → λ (d : U64) →
+    match (divi n d) motive (λ _ → U64)
+      | wsome q => q
+      | wnone => toU64 0
+
+def tagged : run Π (n : U64) → Bool :=
+  λ (n : U64) → not (u64nil (andi n cursorTag))
+
+def cursorDone : run Π (+ cur : U64) → U64 :=
+  λ (+ cur : U64) →
+    match (u64nil (andi cur (toU64 65535))) motive (λ _ → U64)
+      | true => toU64 0
+      | false => subi (andi cur (toU64 65535)) (toU64 1)
+
+-- cur: bits 0-15 done+1, 16-31 i, 32-47 lineStart, 48-62 mark, 63 tag.
+def packOkCur : run Π (+ st : HSt) → Π (+ done : U64) → Bool :=
+  λ (+ st : HSt) → λ (+ done : U64) →
+    and (u64le (addi done (toU64 1)) (toU64 65535))
+      (and (u64le (scanI st) (toU64 65535))
+        (and (u64le (scanLS st) (toU64 65535))
+          (u64le (scanMark st) (toU64 32767))))
+
+def packCur : run Π (+ st : HSt) → Π (+ done : U64) → U64 :=
+  λ (+ st : HSt) → λ (+ done : U64) →
+    match (packOkCur st done) motive (λ _ → U64)
+      | true =>
+          ori (ori (ori (addi done (toU64 1)) (muli (scanI st) (toU64 65536))) (muli (scanLS st) (toU64 4294967296)))
+            (ori (muli (scanMark st) (toU64 281474976710656)) cursorTag)
+      | false => toU64 0
+
+-- flw: bits 0-15 flags, 16-18 phase, 19-21 host count, 22-24 which, 63 tag.
+def packOkFl : run Π (+ st : HSt) → Bool :=
+  λ (+ st : HSt) →
+    and (u64le (scanFl st) (toU64 65535))
+      (and (u64le (scanPh st) (toU64 4))
+        (and (u64le (scanAS st) (toU64 2))
+          (u64le (scanWh st) (toU64 6))))
+
+def packFl : run Π (+ st : HSt) → U64 :=
+  λ (+ st : HSt) →
+    match (packOkFl st) motive (λ _ → U64)
+      | true =>
+          ori (ori (ori (scanFl st) (muli (scanPh st) (toU64 65536))) (muli (scanAS st) (toU64 524288)))
+            (ori (muli (scanWh st) (toU64 4194304)) cursorTag)
+      | false => toU64 0
+
+def unpackSt : run Π (+ cur : U64) → Π (+ flw : U64) → Π (+ cl : U64) → HSt :=
+  λ (+ cur : U64) → λ (+ flw : U64) → λ (+ cl : U64) →
+    hst (andi (wordQ cur (toU64 65536)) (toU64 65535))
+      (andi (wordQ cur (toU64 4294967296)) (toU64 65535))
+      (andi (wordQ flw (toU64 65536)) (toU64 7))
+      (andi flw (toU64 65535))
+      cl
+      (andi (wordQ flw (toU64 524288)) (toU64 7))
+      (toU64 0)
+      (andi (wordQ flw (toU64 4194304)) (toU64 7))
+      (andi (wordQ cur (toU64 281474976710656)) (toU64 32767))
+
+def cursorLive : run Π (+ cur : U64) → Π (+ flw : U64) → Π (+ s : Slice) → Bool :=
+  λ (+ cur : U64) → λ (+ flw : U64) → λ (+ s : Slice) →
+    match (and (tagged cur) (tagged flw)) motive (λ _ → Bool)
+      | true =>
+          (match (u64lt (sliceLen s) (cursorDone cur)) motive (λ _ → Bool)
+            | true => false
+            | false =>
+                (match (u64lt (sliceLen s) (andi (wordQ cur (toU64 65536)) (toU64 65535))) motive (λ _ → Bool)
+                  | true => false
+                  | false =>
+                      (match (u64lt (sliceLen s) (andi (wordQ cur (toU64 4294967296)) (toU64 65535))) motive (λ _ → Bool)
+                        | true => false
+                        | false =>
+                            (match (u64lt (sliceLen s) (andi (wordQ cur (toU64 281474976710656)) (toU64 32767))) motive (λ _ → Bool)
+                              | true => false
+                              | false =>
+                                  and (u64le (andi (wordQ flw (toU64 65536)) (toU64 7)) (toU64 4))
+                                    (and (u64le (andi (wordQ flw (toU64 524288)) (toU64 7)) (toU64 2))
+                                      (u64le (andi (wordQ flw (toU64 4194304)) (toU64 7)) (toU64 6)))))))
+      | false => false
+
+-- Fold stepB from `base`, on the whole buffer, so a CR just before
+-- `base` is still visible. The index is absolute.
+def scanTail : run Π (+ s : Slice) → Π (+ base : U64) → Π (+ st : HSt) → HSt :=
+  λ (+ s : Slice) → λ (+ base : U64) → λ (+ st : HSt) →
+    sliceFold HSt st
+      (λ (b : U8) → λ (r : Slice) → λ (acc : HSt) →
+        stepB s b (addi base (byteIndex (slice s base (subi (sliceLen s) base)) r)) acc)
+      (slice s base (subi (sliceLen s) base))
+
+def scanAt : run Π (+ cur : U64) → Π (+ flw : U64) → Π (+ cl : U64) → Π (+ s : Slice) → HSt :=
+  λ (+ cur : U64) → λ (+ flw : U64) → λ (+ cl : U64) → λ (+ s : Slice) →
+    match (cursorLive cur flw s) motive (λ _ → HSt)
+      | true => scanTail s (cursorDone cur) (unpackSt cur flw cl)
+      | false => scan s
+
+-- A known end is a finished header block. The words beside it are
+-- framing facts, not a cursor, so the scan starts at byte 0.
+def scanFor : run Π (+ hend : U64) → Π (+ te : U64) → Π (+ saw : U64) → Π (+ cl : U64) → Π (+ s : Slice) → HSt :=
+  λ (+ hend : U64) → λ (+ te : U64) → λ (+ saw : U64) → λ (+ cl : U64) → λ (+ s : Slice) →
+    match (endKnown hend s) motive (λ _ → HSt)
+      | true => scan s
+      | false => scanAt te saw cl s
+
+def back3 : run Π (+ done : U64) → U64 :=
+  λ (+ done : U64) →
+    match (u64lt done (toU64 3)) motive (λ _ → U64)
+      | true => toU64 0
+      | false => subi done (toU64 3)
+
+def headerEndRel : run Π (+ suf : Slice) → Π (+ base : U64) → Π (+ total : U64) → U64 :=
+  λ (+ suf : Slice) → λ (+ base : U64) → λ (+ total : U64) →
+    match (u64eq (crlfEnd suf) (addi (sliceLen suf) (toU64 1))) motive (λ _ → U64)
+      | true => addi total (toU64 1)
+      | false => addi base (crlfEnd suf)
+
+-- CRLF CRLF is four bytes. A match that was not in the prefix can
+-- start at most three bytes before the cursor.
+def headerEndFrom : run Π (+ s : Slice) → Π (+ cur : U64) → U64 :=
+  λ (+ s : Slice) → λ (+ cur : U64) →
+    match (and (tagged cur) (not (u64lt (sliceLen s) (cursorDone cur)))) motive (λ _ → U64)
+      | true => headerEndRel (slice s (back3 (cursorDone cur)) (subi (sliceLen s) (back3 (cursorDone cur)))) (back3 (cursorDone cur)) (sliceLen s)
+      | false => headerEnd s
+
+def rememberFrom : run Π (+ hend : U64) → Π (+ cur : U64) → Π (+ s : Slice) → U64 :=
+  λ (+ hend : U64) → λ (+ cur : U64) → λ (+ s : Slice) →
+    match (endKnown hend s) motive (λ _ → U64)
+      | true => hend
+      | false => storedEnd (headerEndFrom s cur) s
+
 def headersOkSt : run Π (+ st : HSt) → Bool :=
   λ (+ st : HSt) →
     and (u64eq (scanPh st) (toU64 2)) (not (has (scanFl st) (toU64 32)))
@@ -1192,6 +1353,9 @@ def ckDataLf : run Π (+ total : U64) → Π (+ fl : U64) → Π (+ at : U64) �
       | true => ck (toU64 0) (toU64 0) (toU64 0) total (noBit (noBit fl (toU64 8)) (toU64 4)) (addi at (toU64 1))
       | false => ckFail total (addi at (toU64 1))
 
+-- A trailer line is a header field. Before the colon the bytes are
+-- tchar, and the name is not empty. After the colon, CTL is rejected
+-- except HTAB. An empty value is a colon and then CR.
 def ckTr : run Π (+ total : U64) → Π (+ fl : U64) → Π (+ at : U64) → Π (+ b : U8) → Ck :=
   λ (+ total : U64) → λ (+ fl : U64) → λ (+ at : U64) → λ (+ b : U8) →
     match (u8eq b (toU8 13)) motive (λ _ → Ck)
@@ -1206,9 +1370,21 @@ def ckTr : run Π (+ total : U64) → Π (+ fl : U64) → Π (+ at : U64) → Π
           (match (u8eq b (toU8 10)) motive (λ _ → Ck)
             | true => ckFail total (addi at (toU64 1))
             | false =>
-                (match (u8eq b (toU8 58)) motive (λ _ → Ck)
-                  | true => ck (toU64 6) (toU64 0) (toU64 0) total (withBit (withBit fl (toU64 16)) (toU64 32)) (addi at (toU64 1))
-                  | false => ck (toU64 6) (toU64 0) (toU64 0) total (withBit fl (toU64 32)) (addi at (toU64 1))))
+                (match (has fl (toU64 16)) motive (λ _ → Ck)
+                  | true =>
+                      (match (or (not (isCtl b)) (u8eq b (toU8 9))) motive (λ _ → Ck)
+                        | true => ck (toU64 6) (toU64 0) (toU64 0) total (withBit fl (toU64 32)) (addi at (toU64 1))
+                        | false => ckFail total (addi at (toU64 1)))
+                  | false =>
+                      (match (u8eq b (toU8 58)) motive (λ _ → Ck)
+                        | true =>
+                            (match (has fl (toU64 32)) motive (λ _ → Ck)
+                              | true => ck (toU64 6) (toU64 0) (toU64 0) total (withBit (withBit fl (toU64 16)) (toU64 32)) (addi at (toU64 1))
+                              | false => ckFail total (addi at (toU64 1)))
+                        | false =>
+                            (match (isTchar b) motive (λ _ → Ck)
+                              | true => ck (toU64 6) (toU64 0) (toU64 0) total (withBit fl (toU64 32)) (addi at (toU64 1))
+                              | false => ckFail total (addi at (toU64 1))))))
 
 def ckTrLf : run Π (+ total : U64) → Π (+ fl : U64) → Π (+ at : U64) → Π (+ b : U8) → Ck :=
   λ (+ total : U64) → λ (+ fl : U64) → λ (+ at : U64) → λ (+ b : U8) →
@@ -1394,6 +1570,9 @@ def chunkStatusAt : run Π (+ hend : U64) → Π (+ s : Slice) → Status :=
 -- Phase 0 is the request line, 1 a field name, 2 a field value, and
 -- 3 the bytes after the blank line. Bit 4 is a pending CR. Bit 8
 -- rejects. The name length sits above those four bits.
+-- hdByte is the per-byte oracle. headOk runs hdScan: the step is the
+-- identity off LF and colon, and each of those bytes checks the span
+-- since the mark with one class scan.
 def isCtl : run Π (+ b : U8) → Bool :=
   λ (+ b : U8) →
     or (u8eq b (toU8 127)) (u8lt b (toU8 32))
@@ -1481,10 +1660,118 @@ def hdFinish : run Π (+ a : U64) → U64 :=
       | true => withBit a (toU64 8)
       | false => a
 
+-- Bit 63 freezes the count at the first byte outside the class.
+-- The same shape as leadStep, so the emitter lowers it to one search.
+def clsStep : run Π (ok : Bool) → Π (+ acc : U64) → U64 :=
+  λ (ok : Bool) → λ (+ acc : U64) →
+    match (u64nil (andi acc leadStop)) motive (λ _ → U64)
+      | true =>
+          (match ok motive (λ _ → U64)
+            | true => addi acc (toU64 1)
+            | false => ori acc leadStop)
+      | false => acc
+
+def skipCtl : run Π (+ s : Slice) → U64 :=
+  λ (+ s : Slice) →
+    sliceFold U64 (toU64 0)
+      (λ (b : U8) → λ (_r : Slice) → λ (acc : U64) → clsStep (not (isCtl b)) acc)
+      s
+
+def skipName : run Π (+ s : Slice) → U64 :=
+  λ (+ s : Slice) →
+    sliceFold U64 (toU64 0)
+      (λ (b : U8) → λ (_r : Slice) → λ (acc : U64) → clsStep (isTchar b) acc)
+      s
+
+def valOk : run Π (+ b : U8) → Bool :=
+  λ (+ b : U8) → or (not (isCtl b)) (u8eq b (toU8 9))
+
+def skipVal : run Π (+ s : Slice) → U64 :=
+  λ (+ s : Slice) →
+    sliceFold U64 (toU64 0)
+      (λ (b : U8) → λ (_r : Slice) → λ (acc : U64) → clsStep (valOk b) acc)
+      s
+
+def spanAll : run Π (+ n : U64) → Π (+ s : Slice) → Bool :=
+  λ (+ n : U64) → λ (+ s : Slice) →
+    u64eq (andi n (noti leadStop)) (sliceLen s)
+
+def hdMark : run Π (a : U64) → U64 :=
+  λ (a : U64) → wordQ a (toU64 65536)
+
+def hdPack : run Π (ph : U64) → Π (mark : U64) → U64 :=
+  λ (ph : U64) → λ (mark : U64) →
+    ori ph (muli mark (toU64 65536))
+
+def hdSpan : run Π (+ buf : Slice) → Π (+ mark : U64) → Π (endI : U64) → Slice :=
+  λ (+ buf : Slice) → λ (+ mark : U64) → λ (endI : U64) →
+    slice buf mark (subi endI mark)
+
+def hdOnColon : run Π (+ buf : Slice) → Π (+ i : U64) → Π (+ a : U64) → U64 :=
+  λ (+ buf : Slice) → λ (+ i : U64) → λ (+ a : U64) →
+    match (or (has a (toU64 8)) (u64eq (hdPh a) (toU64 3))) motive (λ _ → U64)
+      | true => a
+      | false =>
+          (match (u64eq (hdPh a) (toU64 1)) motive (λ _ → U64)
+            | true =>
+                (match (and (not (u64nil (sliceLen (hdSpan buf (hdMark a) i)))) (spanAll (skipName (hdSpan buf (hdMark a) i)) (hdSpan buf (hdMark a) i))) motive (λ _ → U64)
+                  | true => hdPack (toU64 2) (addi i (toU64 1))
+                  | false => withBit a (toU64 8))
+            | false => a)
+
+def hdLine : run Π (+ i : U64) → Π (+ a : U64) → Π (+ sp : Slice) → U64 :=
+  λ (+ i : U64) → λ (+ a : U64) → λ (+ sp : Slice) →
+    match (u64eq (hdPh a) (toU64 0)) motive (λ _ → U64)
+      | true =>
+          (match (spanAll (skipCtl sp) sp) motive (λ _ → U64)
+            | true => hdPack (toU64 1) (addi i (toU64 1))
+            | false => withBit a (toU64 8))
+      | false =>
+          (match (u64eq (hdPh a) (toU64 1)) motive (λ _ → U64)
+            | true =>
+                (match (u64nil (sliceLen sp)) motive (λ _ → U64)
+                  | true => hdPack (toU64 3) (addi i (toU64 1))
+                  | false => withBit a (toU64 8))
+            | false =>
+                (match (u64eq (hdPh a) (toU64 2)) motive (λ _ → U64)
+                  | true =>
+                      (match (spanAll (skipVal sp) sp) motive (λ _ → U64)
+                        | true => hdPack (toU64 1) (addi i (toU64 1))
+                        | false => withBit a (toU64 8))
+                  | false => withBit a (toU64 8)))
+
+def hdOnLf : run Π (+ buf : Slice) → Π (+ i : U64) → Π (+ a : U64) → U64 :=
+  λ (+ buf : Slice) → λ (+ i : U64) → λ (+ a : U64) →
+    match (or (has a (toU64 8)) (u64eq (hdPh a) (toU64 3))) motive (λ _ → U64)
+      | true => a
+      | false =>
+          (match (crBefore buf i) motive (λ _ → U64)
+            | true => hdLine i a (hdSpan buf (hdMark a) (subi i (toU64 1)))
+            | false => withBit a (toU64 8))
+
+def hdStep : run Π (+ buf : Slice) → Π (+ b : U8) → Π (+ i : U64) → Π (+ a : U64) → U64 :=
+  λ (+ buf : Slice) → λ (+ b : U8) → λ (+ i : U64) → λ (+ a : U64) →
+    match (u8eq b (toU8 10)) motive (λ _ → U64)
+      | true => hdOnLf buf i a
+      | false =>
+          (match (u8eq b (toU8 58)) motive (λ _ → U64)
+            | true => hdOnColon buf i a
+            | false => a)
+
+def hdScan : run Π (+ s : Slice) → U64 :=
+  λ (+ s : Slice) →
+    sliceFold U64 (toU64 0)
+      (λ (b : U8) → λ (r : Slice) → λ (a : U64) → hdStep s b (byteIndex s r) a)
+      s
+
+def headSlow : run Π (+ s : Slice) → Bool :=
+  λ (+ s : Slice) →
+    not (has (hdFinish (hdFold (slice s (toU64 0) (headerEnd s)))) (toU64 8))
+
 def headOk : run Π (+ s : Slice) → Bool :=
   λ (+ s : Slice) →
     match (headersDone s) motive (λ _ → Bool)
-      | true => not (has (hdFinish (hdFold (slice s (toU64 0) (headerEnd s)))) (toU64 8))
+      | true => not (has (hdFinish (hdScan (slice s (toU64 0) (headerEnd s)))) (toU64 8))
       | false => true
 
 def statusOfAt : run Π (+ hend : U64) → Π (+ st : HSt) → Π (+ s : Slice) → Status :=
@@ -2124,4 +2411,88 @@ def framed-end-hs-post : evidence {framedEndHs (headerEnd b"POST /posts HTTP/1.1
 def framed-end-hs-chunk : evidence {framedEndHs (headerEnd b"POST /p HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n") (toU64 1) (toU64 0) (toU64 0) b"POST /p HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n" ≡ framedEnd b"POST /p HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n" : U64} := refl
 
 def framed-end-hs-stream : evidence {framedEndHs (headerEnd b"POST /p HTTP/1.1\r\nHost: t\r\nContent-Length: 16385\r\n\r\n") (toU64 0) (toU64 1) (toU64 16385) b"POST /p HTTP/1.1\r\nHost: t\r\nContent-Length: 16385\r\n\r\n" ≡ framedEnd b"POST /p HTTP/1.1\r\nHost: t\r\nContent-Length: 16385\r\n\r\n" : U64} := refl
+
+-- A parked cursor, folded forward, is the scan from byte 0.
+-- dripPre ends in a name. dripCr ends on the CR of the blank line,
+-- inside CRLF CRLF. An untagged te of 1 is a framing fact, not a cursor.
+def dripPre : run Slice :=
+  b"GET / HTTP/1.1\r\nHos"
+
+def dripCr : run Slice :=
+  b"GET / HTTP/1.1\r\nHost: h\r\n\r"
+
+def dripFull : run Slice :=
+  b"GET / HTTP/1.1\r\nHost: h\r\n\r\n"
+
+def scan-resume : evidence {scanAt (packCur (scan dripPre) (sliceLen dripPre)) (packFl (scan dripPre)) (scanCL (scan dripPre)) dripFull ≡ scan dripFull : HSt} := refl
+
+def scan-resume-split : evidence {scanAt (packCur (scan dripCr) (sliceLen dripCr)) (packFl (scan dripCr)) (scanCL (scan dripCr)) dripFull ≡ scan dripFull : HSt} := refl
+
+def scan-resume-zero : evidence {scanTail dripFull (toU64 0) blank ≡ scan dripFull : HSt} := refl
+
+def scan-untagged : evidence {scanAt (toU64 1) (toU64 1) (toU64 0) dripFull ≡ scan dripFull : HSt} := refl
+
+def header-end-resume : evidence {headerEndFrom dripFull (packCur (scan dripPre) (sliceLen dripPre)) ≡ headerEnd dripFull : U64} := refl
+
+def header-end-split : evidence {headerEndFrom dripFull (packCur (scan dripCr) (sliceLen dripCr)) ≡ headerEnd dripFull : U64} := refl
+
+def head-agree-get : evidence {headOk dripFull ≡ headSlow dripFull : Bool} := refl
+
+def head-agree-nul : evidence {headOk badValNul ≡ headSlow badValNul : Bool} := refl
+
+def head-agree-ctl : evidence {headOk badValCtl ≡ headSlow badValCtl : Bool} := refl
+
+def head-agree-tab : evidence {headOk okValTab ≡ headSlow okValTab : Bool} := refl
+
+def head-agree-space : evidence {headOk badNameSp ≡ headSlow badNameSp : Bool} := refl
+
+def head-agree-empty : evidence {headOk badNameEmpty ≡ headSlow badNameEmpty : Bool} := refl
+
+def head-agree-cr : evidence {headOk badValCr ≡ headSlow badValCr : Bool} := refl
+
+def head-agree-target : evidence {headOk badTargetNul ≡ headSlow badTargetNul : Bool} := refl
+
+def head-agree-obs : evidence {headOk okValObs ≡ headSlow okValObs : Bool} := refl
+
+def head-open : evidence {headOk dripPre ≡ true : Bool} := refl
+
+def ckTrNulName : run Slice :=
+  b"POST /p HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX\x00A: b\r\n\r\n"
+
+def ckTrNulVal : run Slice :=
+  b"POST /p HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX-A: b\x00\r\n\r\n"
+
+def ckTrCtlVal : run Slice :=
+  b"POST /p HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX-A: b\x01\r\n\r\n"
+
+def ckTrTabName : run Slice :=
+  b"POST /p HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX\tA: b\r\n\r\n"
+
+def ckTrTabVal : run Slice :=
+  b"POST /p HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX-A:\tb\r\n\r\n"
+
+def ckTrEmptyName : run Slice :=
+  b"POST /p HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n: v\r\n\r\n"
+
+def ckTrEmptyVal : run Slice :=
+  b"POST /p HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX-A:\r\n\r\n"
+
+def ckTrOk : run Slice :=
+  b"POST /p HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n0\r\nX-A: b\r\n\r\n"
+
+def trailer-nul-name : evidence {statusOf ckTrNulName ≡ status-malformed : Status} := refl
+
+def trailer-nul-value : evidence {statusOf ckTrNulVal ≡ status-malformed : Status} := refl
+
+def trailer-ctl-value : evidence {statusOf ckTrCtlVal ≡ status-malformed : Status} := refl
+
+def trailer-tab-name : evidence {statusOf ckTrTabName ≡ status-malformed : Status} := refl
+
+def trailer-tab-value : evidence {statusOf ckTrTabVal ≡ status-ok : Status} := refl
+
+def trailer-empty-name : evidence {statusOf ckTrEmptyName ≡ status-malformed : Status} := refl
+
+def trailer-empty-value : evidence {statusOf ckTrEmptyVal ≡ status-ok : Status} := refl
+
+def trailer-ok : evidence {statusOf ckTrOk ≡ status-ok : Status} := refl
 
