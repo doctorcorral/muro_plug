@@ -311,20 +311,26 @@ channel (join, reply, a 70 KB broadcast, heartbeat) over `ws://` and
 
 ## Performance
 
-`BENCH.md` is the 2026-11-30 oha sitting on this tree (Elixir 1.20.4,
-OTP 29, oha 1.17.0, governor `powersave`). Same hello-world Plug on
-muro_plug, Bandit, and Cowboy. Keep-alive GET at 64 connections, Plug
-mode: muro_plug 19,788 req/s, Bandit 42,324 req/s, Cowboy 22,903 req/s.
-Phoenix mode at 64 connections: 19,006, 37,892, and 29,043 req/s.
-Bandit is about twice as fast. A dripped header block costs muro_plug
-about 403,000 reductions against about 18,000 for Bandit.
+`BENCH.md` records two 2026-11-30 oha sittings on this tree (Elixir
+1.20.4, OTP 29, oha 1.17.0, governor `powersave`). The same hello-world
+Plug runs on muro_plug, Bandit, and Cowboy.
 
-The emitted step body is unchanged from the 0.22.54 emit (body sha256
-`30fccbe9885cf662357fecda7a915474f2fd74e22eb4ef6e068fba3aba4cbc1d`).
-No host change in this release closes that gap. One GET spends its
-time inside the generated book (`MuroPlug.Step`), not in the adapter.
-An earlier wrk figure in this section (2026-11-28) was a different
-tool and is not this measurement.
+The second sitting inlines the emitted word-sized predicates at compile
+time. `lib/muro_plug/step.ex` is still the `mix muro.gen` output (body
+sha256 `30fccbe9885cf662357fecda7a915474f2fd74e22eb4ef6e068fba3aba4cbc1d`).
+Phoenix keep-alive GET at 64 connections, load about 5–6 in both
+sittings: muro_plug 25,144 req/s (was 19,006), Bandit 39,099 (was
+37,892), Cowboy 30,820 (was 29,043). Bandit is 1.55×. Plug mode at 64
+connections in the second sitting: 24,413, 42,777, and 32,445 req/s.
+The first Plug sitting was a busier box; `BENCH.md` has both.
+
+A dripped 6,692-byte header block costs muro_plug 199,595 reductions
+(was 402,862) against 18,429 for Bandit, the same number in both
+sittings. One GET inside the book fell from about 4,200 reductions to
+about 2,200. Bandit still decodes the request with
+`:erlang.decode_packet/3`, and a partial header is still a byte fold
+in the generated step. An earlier wrk figure (2026-11-28) was a
+different tool and is a different measurement.
 
 ## License
 

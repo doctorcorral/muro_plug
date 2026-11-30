@@ -1,16 +1,18 @@
 # Benchmark
 
-2026-11-30 sitting of `bench/run.sh` on this tree. muro_plug, Bandit,
-and Cowboy serve the same `BenchHello.Plug` (HTTP/1.1, `200` with body
+Two sittings of `bench/run.sh` on this tree. muro_plug, Bandit, and
+Cowboy serve the same `BenchHello.Plug` (HTTP/1.1, `200` with body
 `hello`, `text/plain`). Phoenix mode mounts that Plug on
 `BenchHello.Endpoint` and swaps only the adapter
 (`MuroPlug.PhoenixAdapter`, `Bandit.PhoenixAdapter`,
 `Phoenix.Endpoint.Cowboy2Adapter`).
 
-No request-path patch was applied after these measurements. Regenerating
-the book with Hex muro 0.22.63 did not change the emitted step body
-(sha256 `30fccbe9885cf662357fecda7a915474f2fd74e22eb4ef6e068fba3aba4cbc1d`).
-The gap below is the generated book.
+The first sitting is the tree before the compile-time inline. The
+second is the same script after `Mix.Tasks.Compile.MuroStep` inlines
+the emitted word-sized predicates. `lib/muro_plug/step.ex` is still the
+bytes `mix muro.gen` writes (body sha256
+`30fccbe9885cf662357fecda7a915474f2fd74e22eb4ef6e068fba3aba4cbc1d`).
+HTTP decisions still come from that book.
 
 ## Machine
 
@@ -32,9 +34,10 @@ The BEAM is started without `+S`.
 
 The box was shared with other work. Each row records 1-minute loadavg
 at the start of that case. Absolute req/s move with that load. Compare
-servers inside one mode. Do not average the Plug sitting with the
-Phoenix sitting: the Plug ladder started near load 9–13, and the
-Phoenix ladder started near 1.6 and climbed toward 7.
+servers inside one mode, and compare the two sittings only where the
+load bands match. The first Plug ladder started near load 9–13. The
+first Phoenix ladder started near 1.6 and climbed toward 7. The second
+sitting started at load 2.40 and stayed near 5–6.
 
 ## Packages
 
@@ -104,7 +107,7 @@ the same GET at `-c 64` plus 30 headers, `x-extra-01` through
 
 Every measured response in the tables was status 200 only.
 
-## Plug mode
+## Plug mode, before the inline
 
 Started 2026-11-30T13:04:08-06:00. req/s is oha `summary.requestsPerSec`.
 Latency is `summary.average`, `latencyPercentiles.p50`, and `p99`,
@@ -136,7 +139,7 @@ Many headers, c=64:
 At c=64 Bandit is 2.14× muro_plug and Cowboy is 1.16×. Thirty extra
 headers widen that to 3.33× and 2.05×.
 
-## Phoenix mode
+## Phoenix mode, before the inline
 
 Started 2026-11-30T13:11:16-06:00, finished 13:16:21.
 
@@ -172,7 +175,7 @@ account. Plug c=64 was 19,788 req/s at load 11.00. Phoenix c=64 was
 load 1.64) against the busy Plug c=16 row (7,406 req/s at load 9.52)
 is the load difference, not an adapter win.
 
-## Dripped request
+## Dripped request, before the inline
 
 `BenchHello.Drip` runs in the server VM (`taskset -c 0-3`,
 `BENCH_MODE=plug`). It is not an oha run. oha's CPU split does not
@@ -213,22 +216,142 @@ A full buffer already costs muro_plug 3.1× Bandit's reductions
 cursor, and the book still re-walks the partial block on each chunk.
 A partial header is not cheap.
 
-## Why the oha gap stayed
+## What the inline changes
 
-A separate single-process probe on this host (powersave, loop overhead
-subtracted) put one keep-alive GET at about 4,228 net reductions and
-199 µs inside `MuroPlug.Step.step`. `Book.hand` was about 679,
-`HTTP.headers` about 173, and `Book.views` about 119.
+`Mix.Tasks.Compile.MuroStep` in `mix.exs` compiles `lib/muro_plug/step.ex`
+again with `@compile {:inline, ...}` on the word-sized predicates
+(`u64eq`, `u8eq`, `muro__and`, `muro__or`, and the other scan flags).
+The emitter writes every helper as an exported function, so the Erlang
+compiler leaves those calls in the first beam. The book source stays
+the `mix muro.gen` output, and `mix muro.gen --check` still passes.
 
-eprof of 1,500 keep-alive GETs spread the time across generated
-helpers: `erts_internal:port_command` 12.95% of time, `binary:match/2`
-106,500 calls and 5.98%, `u64eq` 279,000 calls and 5.59%, plus
-`muro__not` / `muro__or` / `muro__and`, `u8eq`, and `binary:part`.
-`binary:compile_pattern/1` ran about twice per request (3,000 calls /
-1,500 requests) inside the generated module. muro 0.22.63 has no Elixir
-emit flag that hoists that pattern. Editing `lib/muro_plug/step.ex` by
-hand is not allowed (`mix muro.gen --check` owns it).
+A single-process count on this host (median, the loop's own reductions
+included) before that compile step and after it:
 
-Nothing left on the host path is large enough to close a 2.0–2.1×
-keep-alive gap, or the larger header and drip gaps. This release does
-not claim a speedup over the merged tree.
+| path | before | after |
+| --- | ---: | ---: |
+| one GET, `Book.step` | 4,221 | 2,176 |
+| 30 extra headers | 22,646 | 13,790 |
+| carried-cursor drip, same 6,692 bytes | 388,324 | 185,583 |
+
+The `bench/run.sh` drip below counts the connection process the same
+way as the first sitting. It moved with these figures. Bandit's drip
+median was 18,429 both times.
+
+The host already stores the parked header cursor across recvs and keeps
+one buffer. A trial that cleared the cursor and full-scanned every
+chunk was slower: drip median 905,002 reductions, against 388,388 with
+the cursor kept. The date header is already cached per second in the
+handler process. eprof of 1,500 keep-alive GETs, taken before the
+inline, put the time in the generated helpers: `port_command` 12.95%,
+`binary:match/2` 106,500 calls and 5.98%, `u64eq` 279,000 calls and
+5.59%. `binary:compile_pattern/1` ran about twice per request inside
+the generated module. muro 0.22.63 has no emit flag that hoists that
+pattern.
+
+## Plug mode, after the inline
+
+Started 2026-11-30T14:36:05-06:00. Same columns as the first sitting.
+Every counted response was status 200.
+
+| c | server | req/s | avg µs | p50 µs | p99 µs | load | responses |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 16 | muro_plug | 26,014.07 | 612 | 578 | 1,143 | 2.45 | 390,250 |
+| 16 | Bandit | 44,428.54 | 357 | 347 | 631 | 3.77 | 666,619 |
+| 16 | Cowboy | 32,298.81 | 492 | 453 | 1,180 | 4.23 | 484,520 |
+| 32 | muro_plug | 24,367.19 | 1,310 | 1,245 | 3,211 | 4.43 | 365,519 |
+| 32 | Bandit | 42,434.69 | 751 | 729 | 1,704 | 4.41 | 636,581 |
+| 32 | Cowboy | 33,422.39 | 954 | 896 | 2,244 | 4.82 | 501,367 |
+| 64 | muro_plug | 24,412.52 | 2,618 | 2,437 | 5,949 | 5.16 | 366,172 |
+| 64 | Bandit | 42,776.78 | 1,493 | 1,409 | 3,052 | 5.36 | 641,702 |
+| 64 | Cowboy | 32,444.99 | 1,969 | 1,839 | 5,047 | 5.40 | 486,723 |
+| 128 | muro_plug | 24,421.32 | 5,238 | 4,897 | 11,944 | 5.57 | 366,289 |
+| 128 | Bandit | 43,106.48 | 2,966 | 2,803 | 6,286 | 5.46 | 646,641 |
+| 128 | Cowboy | 32,327.86 | 3,956 | 3,609 | 10,228 | 5.35 | 484,943 |
+
+Many headers, c=64:
+
+| server | req/s | avg µs | p50 µs | p99 µs | load | responses |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| muro_plug | 9,421.27 | 6,788 | 6,206 | 15,062 | 5.03 | 141,276 |
+| Bandit | 24,742.10 | 2,582 | 2,489 | 5,719 | 4.88 | 371,125 |
+| Cowboy | 15,938.79 | 4,010 | 3,777 | 10,012 | 4.88 | 239,063 |
+
+At c=64 Bandit is 1.75× muro_plug and Cowboy is 1.33×. Thirty extra
+headers are 2.63× and 1.69×.
+
+The first Plug c=64 row was taken at load 11.00 / 9.57 / 8.28. This
+row is load 5.16 / 5.36 / 5.40. Bandit stayed flat (42,324 req/s to
+42,777). muro_plug went from 19,788 to 24,413. Cowboy went from 22,903
+to 32,445 on the quieter box; Bandit's flat row is why that Cowboy
+jump is the machine, while muro_plug's move is the inline.
+
+## Phoenix mode, after the inline
+
+| c | server | req/s | avg µs | p50 µs | p99 µs | load | responses |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 16 | muro_plug | 25,636.85 | 621 | 592 | 1,272 | 4.65 | 384,635 |
+| 16 | Bandit | 39,390.24 | 403 | 363 | 1,124 | 4.81 | 591,041 |
+| 16 | Cowboy | 30,015.16 | 530 | 472 | 1,536 | 4.99 | 450,302 |
+| 32 | muro_plug | 24,171.02 | 1,320 | 1,220 | 3,097 | 5.70 | 362,592 |
+| 32 | Bandit | 39,236.06 | 812 | 731 | 1,987 | 5.72 | 588,652 |
+| 32 | Cowboy | 31,038.69 | 1,028 | 939 | 2,823 | 5.41 | 465,611 |
+| 64 | muro_plug | 25,144.41 | 2,542 | 2,534 | 5,151 | 5.68 | 377,184 |
+| 64 | Bandit | 39,098.53 | 1,633 | 1,465 | 3,808 | 5.24 | 586,631 |
+| 64 | Cowboy | 30,820.46 | 2,072 | 1,906 | 5,478 | 5.71 | 462,395 |
+| 128 | muro_plug | 24,617.79 | 5,196 | 4,946 | 10,497 | 6.22 | 369,219 |
+| 128 | Bandit | 41,794.35 | 3,058 | 2,870 | 6,944 | 5.74 | 627,035 |
+| 128 | Cowboy | 32,982.40 | 3,877 | 3,620 | 8,562 | 5.90 | 494,696 |
+
+Many headers, c=64:
+
+| server | req/s | avg µs | p50 µs | p99 µs | load | responses |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| muro_plug | 9,469.84 | 6,753 | 6,414 | 14,626 | 5.92 | 142,014 |
+| Bandit | 24,003.26 | 2,661 | 2,498 | 6,450 | 5.52 | 360,051 |
+| Cowboy | 15,570.02 | 4,105 | 3,840 | 10,240 | 5.78 | 233,527 |
+
+At c=64 Bandit is 1.55× muro_plug and Cowboy is 1.23×. Thirty extra
+headers are 2.53× and 1.64×.
+
+Phoenix c=64 is the oha comparison with a matched load. The first
+sitting was load 5.81 / 5.86 / 6.64. This one is 5.68 / 5.24 / 5.71.
+muro_plug went from 19,006 to 25,144 req/s (1.32×). Bandit went from
+37,892 to 39,099 (1.03×). Cowboy went from 29,043 to 30,820 (1.06×).
+
+## Dripped request, after the inline
+
+Same harness. Bandit's one-shot (9,601) and drip median (18,429) match
+the first sitting.
+
+| server | one-shot reductions | drip median | drip min | drip max | wall µs median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| muro_plug | 19,245 | 199,595 | 199,548 | 205,023 | 212,065 |
+| Bandit | 9,601 | 18,429 | 18,119 | 24,447 | 211,959 |
+| Cowboy | 15,083 | 32,783 | 32,483 | 34,400 | 212,096 |
+
+muro_plug's one-shot fell from 30,102 to 19,245, which is 2.0× Bandit
+(it was 3.1×). The drip fell from 402,862 to 199,595, which is 10.8×
+Bandit (it was 21.9×). muro_plug's drip is 10.4× its own one-shot.
+Bandit's is 1.9×. Cowboy's is 2.2×. Wall time is still the client's
+pause schedule.
+
+The hottest muro_plug process on the largest sample had 199,092 of
+199,595 reductions (`proc_lib.init_p/5`, a `gen_server`).
+
+## What is still slower
+
+Bandit's HTTP/1 reader calls `:erlang.decode_packet(:http_bin, ...)`,
+which runs in C. The book still scans a finished header block twice
+(`scan/1` and `hdScan/1`), and each of those calls
+`:binary.compile_pattern/1`. A partial header uses `scanTail/3`, a
+byte fold that builds two closures per byte and calls `stepB`. Inlining
+the predicates removes the calls to `u64eq` and the other word helpers.
+`compile_pattern` and the `scanTail` closures stay in the generated
+module. Putting `stepB` on the inline list as well moved the
+in-process drip from about 186,000 reductions to about 179,000, so
+`stepB` stays a normal call.
+
+At Phoenix c=64 the remaining keep-alive gap is 1.55× Bandit. The
+dripped header block is still about 11× Bandit's reductions. Both are
+the book.

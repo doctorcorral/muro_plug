@@ -6,6 +6,7 @@ defmodule MuroPlug.MixProject do
       app: :muro_plug,
       version: "0.1.0",
       elixir: "~> 1.20",
+      compilers: Mix.compilers() ++ [:muro_step],
       start_permanent: Mix.env() == :prod,
       deps: deps(),
       description:
@@ -58,4 +59,107 @@ defmodule MuroPlug.MixProject do
         ~w(lib priv/muro mix.exs muro.exs README.md CHANGELOG.md BENCH.md LICENSE .formatter.exs)
     ]
   end
+end
+
+# The emitter writes every helper as an exported function, so the Erlang
+# compiler will not inline them, and `lib/muro_plug/step.ex` must stay
+# the bytes `mix muro.gen` writes. This compiler loads that source,
+# inlines only the word-sized predicates, and replaces the beam. The
+# book still makes every HTTP decision.
+defmodule Mix.Tasks.Compile.MuroStep do
+  use Mix.Task.Compiler
+
+  @manifest ".muro_step_inline"
+
+  @inline [
+    u8eq: 2,
+    u8lt: 2,
+    u64eq: 2,
+    u64lt: 2,
+    u64le: 2,
+    u64nil: 1,
+    gt16384: 1,
+    muro__not: 1,
+    muro__and: 2,
+    muro__or: 2,
+    has: 2,
+    byteIndex: 2,
+    scanPh: 1,
+    scanFl: 1,
+    scanCL: 1,
+    scanAS: 1,
+    scanAL: 1,
+    scanI: 1,
+    scanLS: 1,
+    scanMark: 1,
+    scanWh: 1
+  ]
+
+  @impl true
+  def run(args) do
+    src = src_path()
+    beam = beam_path()
+
+    cond do
+      "--force" not in args and fresh?(src, beam) ->
+        :noop
+
+      true ->
+        compile(src, beam)
+    end
+  end
+
+  @impl true
+  def manifests, do: [manifest()]
+
+  @impl true
+  def clean, do: File.rm(manifest())
+
+  defp compile(src, beam) do
+    # compile_string reloads the beam the Elixir compiler just wrote.
+    # Ignore that conflict for this call only; the book source is unchanged.
+    previous = Code.get_compiler_option(:ignore_module_conflict)
+    Code.put_compiler_option(:ignore_module_conflict, true)
+
+    try do
+      :code.delete(MuroPlug.Step)
+      :code.purge(MuroPlug.Step)
+
+      [{MuroPlug.Step, bin}] =
+        Code.compile_string(patched(File.read!(src)), src)
+
+      File.write!(beam, bin)
+      File.write!(manifest(), stamp(File.read!(src), bin))
+      :ok
+    after
+      Code.put_compiler_option(:ignore_module_conflict, previous)
+    end
+  end
+
+  defp fresh?(src, beam) do
+    File.regular?(beam) and File.regular?(manifest()) and
+      File.read!(manifest()) == stamp(File.read!(src), File.read!(beam))
+  end
+
+  defp stamp(src, beam_bin) do
+    :crypto.hash(:sha256, [src, :erlang.term_to_binary(@inline), beam_bin])
+    |> Base.encode16(case: :lower)
+  end
+
+  defp patched(src) do
+    needle = "defmodule MuroPlug.Step do\n"
+
+    String.replace(
+      src,
+      needle,
+      needle <> "@compile {:inline, " <> inspect(@inline) <> "}\n",
+      global: false
+    )
+  end
+
+  defp src_path, do: Path.join(__DIR__, "lib/muro_plug/step.ex")
+
+  defp beam_path, do: Path.join(Mix.Project.compile_path(), "Elixir.MuroPlug.Step.beam")
+
+  defp manifest, do: Path.join(Mix.Project.app_path(), @manifest)
 end
