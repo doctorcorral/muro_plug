@@ -11,8 +11,8 @@ defmodule MuroPlug.MixProject do
       deps: deps(),
       description:
         "A Plug and Phoenix adapter for an Elixir-emitted muro-http server on Thousand Island.",
-      source_url: "https://github.com/doctorcorral/muro_plug",
-      homepage_url: "https://github.com/doctorcorral/muro_plug",
+      source_url: "https://github.com/murolang/muro_plug",
+      homepage_url: "https://github.com/murolang/muro_plug",
       docs: docs(),
       package: package()
     ]
@@ -44,7 +44,7 @@ defmodule MuroPlug.MixProject do
     [
       main: "readme",
       extras: ["README.md", "CHANGELOG.md", "BENCH.md"],
-      source_url: "https://github.com/doctorcorral/muro_plug"
+      source_url: "https://github.com/murolang/muro_plug"
     ]
   end
 
@@ -52,7 +52,7 @@ defmodule MuroPlug.MixProject do
     [
       licenses: ["MIT"],
       links: %{
-        "GitHub" => "https://github.com/doctorcorral/muro_plug",
+        "GitHub" => "https://github.com/murolang/muro_plug",
         "muro-http" => "https://github.com/doctorcorral/muro-http"
       },
       files:
