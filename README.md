@@ -12,12 +12,12 @@ decides every protocol fact of a connection. Any Plug, or a
 Version 0.1.0. HTTP/1.1 over TCP and over TLS (HTTPS), and WebSockets
 (RFC 6455, through `WebSock`) over both: `ws://` and `wss://`, including
 Phoenix channels and LiveView sockets, with optional RFC 7692
-`permessage-deflate`. Prepared for Hex; this commit does not publish
-the package. No HTTP/2: over TLS, ALPN advertises `http/1.1` only.
+`permessage-deflate`. On [Hex](https://hex.pm/packages/muro_plug).
+No HTTP/2: over TLS, ALPN advertises `http/1.1` only.
 
 ## Usage
 
-Add the dependency:
+Add the [Hex](https://hex.pm/packages/muro_plug) dependency:
 
 ```elixir
 def deps do
