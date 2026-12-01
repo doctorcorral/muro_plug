@@ -53,7 +53,7 @@ defmodule MuroPlug.MixProject do
       licenses: ["MIT"],
       links: %{
         "GitHub" => "https://github.com/murolang/muro_plug",
-        "muro-http" => "https://github.com/doctorcorral/muro-http"
+        "muro-http" => "https://github.com/murolang/muro-http"
       },
       files:
         ~w(lib priv/muro mix.exs muro.exs README.md CHANGELOG.md BENCH.md LICENSE .formatter.exs)

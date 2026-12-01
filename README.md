@@ -1,14 +1,11 @@
 # muro_plug
 
 An Elixir [Plug](https://hex.pm/packages/plug) and Phoenix adapter that
-serves HTTP/1.1 from the [muro-http](https://github.com/doctorcorral/muro-http)
+serves HTTP/1.1 from the [muro-http](https://github.com/murolang/muro-http)
 book. The book's `step.muro`, emitted with muro's default Elixir backend,
 runs on [Thousand Island](https://hex.pm/packages/thousand_island) and
 decides every protocol fact of a connection. Any Plug, or a
 `Phoenix.Endpoint`, runs on it instead of Bandit or Cowboy.
-
-The package will live under `doctorcorral` until launch, then move to
-`murolang` with the rest.
 
 ## Status
 
@@ -220,7 +217,7 @@ upgrade_adapter(:websocket) ──▶ Adapter.upgrade/3 checks the handshake
 
 * `priv/muro/http/step.muro` and `request.muro` are byte-identical
   copies of muro-http
-  [`239a815`](https://github.com/doctorcorral/muro-http/commit/239a815)
+  [`239a815`](https://github.com/murolang/muro-http/commit/239a815)
   (muro-http #33: resume header scans instead of rescanning). A finished
   header block is 400 when a field name is not a non-empty tchar token,
   when a value contains NUL or another CTL besides HTAB, when a value
