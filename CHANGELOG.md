@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1 — 2026-12-02
+
+* Point the Hex package links, ExDoc source, and README at the
+  `murolang` organization. The Hex `muro-http` link is now
+  https://github.com/murolang/muro-http.
+
 ## 0.1.0
 
 First release of `muro_plug`.

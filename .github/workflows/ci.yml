@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 
-# doctorcorral/muro-http runs on GitHub-hosted ubuntu-latest and
+# murolang/muro-http runs on GitHub-hosted ubuntu-latest and
 # macos-latest, not on the self-hosted muro-mac runners. This repo
 # follows that choice.
 
