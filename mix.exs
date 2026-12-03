@@ -9,6 +9,12 @@ defmodule MuroPlug.MixProject do
       compilers: Mix.compilers() ++ [:muro_step],
       start_permanent: Mix.env() == :prod,
       deps: deps(),
+      # test_helper.exs loads the HTTP/2 test clients and app.
+      test_ignore_filters: [
+        &String.ends_with?(&1, "test_helper.exs"),
+        &String.ends_with?(&1, "h2_clients.exs"),
+        &String.ends_with?(&1, "h2_app.exs")
+      ],
       description:
         "A Plug and Phoenix adapter for an Elixir-emitted muro-http server on Thousand Island.",
       source_url: "https://github.com/murolang/muro_plug",
@@ -30,12 +36,13 @@ defmodule MuroPlug.MixProject do
 
   defp deps do
     [
-      {:muro, "~> 0.22.63"},
+      {:muro, "~> 0.22.72"},
       {:thousand_island, "~> 1.0"},
       {:plug, "~> 1.16"},
       {:websock, "~> 0.5"},
       {:phoenix, "~> 1.8", only: :test},
       {:websock_adapter, "~> 0.5", only: :test},
+      {:mint, "~> 1.6", only: :test},
       {:ex_doc, "~> 0.38", only: :dev, runtime: false}
     ]
   end

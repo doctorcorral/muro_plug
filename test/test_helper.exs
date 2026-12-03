@@ -441,3 +441,6 @@ end
 
 {:ok, _} = Application.ensure_all_started(:ssl)
 MuroPlug.TestCert.setup!()
+
+Code.require_file("h2_clients.exs", __DIR__)
+Code.require_file("h2_app.exs", __DIR__)

@@ -25,6 +25,13 @@ defmodule MuroPlug.Handler do
   are its first frame bytes. Process messages go to the `WebSock`
   module's `handle_info/2`.
 
+  HTTP/2 (`MuroPlug.H2.Session`) takes the connection when TLS
+  negotiated ALPN `"h2"`, or, over plain TCP, when the first bytes are
+  the HTTP/2 connection preface (h2c with prior knowledge, RFC 9113
+  3.3). The h2c upgrade of RFC 7540 3.2 is not served. Both are off
+  with `http2: false`. After that point the connection never returns to
+  this module's HTTP/1.1 path.
+
   The handler is the same over TCP and TLS: Thousand Island finishes
   the TLS handshake before `handle_connection/2`, and every read and
   write goes through `ThousandIsland.Socket`. The scheme (`"http"` or
@@ -36,30 +43,94 @@ defmodule MuroPlug.Handler do
   require Logger
 
   alias MuroPlug.{Adapter, Book, Chunked, HTTP}
+  alias MuroPlug.H2.Session
   alias MuroPlug.WebSocket.Connection
   alias ThousandIsland.Socket
 
+  @preface "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+
   @impl ThousandIsland.Handler
   def handle_connection(socket, opts) do
-    cfg = %{max_body: opts.max_body, idle: opts.idle_timeout}
-    out = Book.step(Book.read_st(), :accepted, <<>>, cfg)
+    peer = peer_data(socket)
+    sock = sock_data(socket)
 
-    state = %{
+    if opts.http2 != nil and alpn(socket) == "h2" do
+      start_h2(socket, opts, peer, sock, <<>>)
+    else
+      cfg = %{max_body: opts.max_body, idle: opts.idle_timeout}
+      out = Book.step(Book.read_st(), :accepted, <<>>, cfg)
+
+      state = %{
+        plug: opts.plug,
+        scheme: opts.scheme,
+        cfg: cfg,
+        st: Book.take(out),
+        buf: <<>>,
+        peer: peer,
+        sock: sock,
+        # Plain TCP with HTTP/2 on: the first bytes may be the preface.
+        h2c: if(opts.http2 != nil and opts.scheme == "http", do: opts),
+        peer_sock: {peer, sock}
+      }
+
+      {:continue, state}
+    end
+  end
+
+  defp alpn(socket) do
+    with true <- Socket.secure?(socket),
+         {:ok, protocol} <- Socket.negotiated_protocol(socket) do
+      protocol
+    else
+      _ -> nil
+    end
+  end
+
+  # The HTTP/2 session reads on its own idle timer, so Thousand Island's
+  # read timeout is turned off for the connection.
+  defp start_h2(socket, opts, peer, sock, data) do
+    opts = %{
       plug: opts.plug,
       scheme: opts.scheme,
-      cfg: cfg,
-      st: Book.take(out),
-      buf: <<>>,
-      peer: peer_data(socket),
-      sock: sock_data(socket)
+      idle_timeout: opts.idle_timeout,
+      http2: opts.http2,
+      peer: peer,
+      sock: sock
     }
 
-    {:continue, state}
+    case Session.start(socket, opts, data) do
+      {:close, session} -> {:close, session}
+      {:continue, session} -> {:continue, session, {:persistent, :infinity}}
+    end
   end
 
   @impl ThousandIsland.Handler
+  def handle_data(data, socket, %Session{} = session) do
+    case Session.handle_data(data, socket, session) do
+      {:close, session} -> {:close, session}
+      {:continue, session} -> {:continue, session}
+    end
+  end
+
   def handle_data(data, socket, %Connection{} = ws),
     do: data |> Connection.handle_data(socket, ws) |> ws_continuation()
+
+  def handle_data(data, socket, %{h2c: opts} = state) when opts != nil do
+    buf = <<state.buf::binary, data::binary>>
+    {peer, sock} = state.peer_sock
+
+    cond do
+      String.starts_with?(buf, @preface) ->
+        start_h2(socket, opts, peer, sock, buf)
+
+      byte_size(buf) < byte_size(@preface) and String.starts_with?(@preface, buf) ->
+        # Could still become the preface.
+        {:continue, %{state | buf: buf}}
+
+      true ->
+        handle_data(<<>>, socket, %{state | h2c: nil, buf: buf})
+    end
+  end
 
   def handle_data(data, socket, state) do
     buf = <<state.buf::binary, data::binary>>
@@ -68,6 +139,8 @@ defmodule MuroPlug.Handler do
   end
 
   @impl ThousandIsland.Handler
+  def handle_timeout(_socket, %Session{}), do: :ok
+
   def handle_timeout(socket, %Connection{} = ws) do
     _ = Connection.handle_timeout(socket, ws)
     :ok
@@ -81,6 +154,8 @@ defmodule MuroPlug.Handler do
   end
 
   @impl ThousandIsland.Handler
+  def handle_close(_socket, %Session{} = session), do: Session.terminate(session)
+
   def handle_close(_socket, %Connection{} = ws) do
     _ = Connection.handle_close(ws)
     :ok
@@ -89,6 +164,8 @@ defmodule MuroPlug.Handler do
   def handle_close(_socket, _state), do: :ok
 
   @impl ThousandIsland.Handler
+  def handle_shutdown(socket, %Session{} = session), do: Session.handle_shutdown(socket, session)
+
   def handle_shutdown(socket, %Connection{} = ws) do
     _ = Connection.handle_shutdown(socket, ws)
     :ok
@@ -97,6 +174,8 @@ defmodule MuroPlug.Handler do
   def handle_shutdown(_socket, _state), do: :ok
 
   @impl ThousandIsland.Handler
+  def handle_error(_reason, _socket, %Session{} = session), do: Session.terminate(session)
+
   def handle_error(reason, _socket, %Connection{} = ws) do
     _ = Connection.handle_error(reason, ws)
     :ok
@@ -107,6 +186,13 @@ defmodule MuroPlug.Handler do
   # A WebSocket connection gets every other process message (PubSub,
   # Phoenix channel replies, timers) through WebSock's handle_info/2.
   @impl GenServer
+  def handle_info(msg, {socket, %Session{} = session}) do
+    case Session.handle_info(msg, socket, session) do
+      {:close, session} -> {:stop, {:shutdown, :local_closed}, {socket, session}}
+      {:noreply, session} -> {:noreply, {socket, session}}
+    end
+  end
+
   def handle_info(msg, {socket, %Connection{} = ws}) do
     case Connection.handle_info(msg, socket, ws) do
       {:close, ws} -> {:stop, {:shutdown, :local_closed}, {socket, ws}}
