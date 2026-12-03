@@ -265,16 +265,30 @@ defmodule MuroPlug.H2.Adapter do
 
   defp clean(headers) do
     for {name, value} <- headers,
-        name = name |> to_string() |> String.downcase(),
+        name = downcase(name),
         name not in @forbidden and name != "content-length",
         do: {name, to_string(value)}
   end
 
   defp date(headers) do
-    if Enum.any?(headers, fn {n, _} -> String.downcase(to_string(n)) == "date" end),
+    if Enum.any?(headers, fn {n, _} -> downcase(n) == "date" end),
       do: [],
       else: [{"date", HTTP.date()}]
   end
+
+  # `String.downcase/1`, without its Unicode walk for a name that is
+  # already lowercase ASCII (what Plug writes).
+  defp downcase(name) when is_binary(name) do
+    if lower_ascii?(name), do: name, else: String.downcase(name)
+  end
+
+  defp downcase(name), do: name |> to_string() |> String.downcase()
+
+  defp lower_ascii?(<<c, rest::binary>>) when c < ?A or (c > ?Z and c < 128),
+    do: lower_ascii?(rest)
+
+  defp lower_ascii?(<<>>), do: true
+  defp lower_ascii?(_), do: false
 
   ## A call to the connection
 

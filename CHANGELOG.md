@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+* The HTTP/2 books (`MuroPlug.H2.Frame`, `MuroPlug.H2.Hpack`,
+  `MuroPlug.H2.Sem`) and `MuroPlug.Step` are compiled with the Erlang
+  inliner (`@compile [:inline, {:inline_size, 100}]`, plus the step's
+  existing word-predicate list). The compile step is now
+  `Mix.Tasks.Compile.MuroInline` (`:muro_inline`); the emitted files are
+  still the `mix muro.gen` output. `h2load` hello Plug: h2c +43–47%,
+  TLS h2 +46–54%, HTTP/1.1 +9–10%. `BENCH.md` has the table.
+* HTTP/2 host: response header names that are already lowercase ASCII
+  skip `String.downcase/1`, the session splits reply events in one pass
+  and tests for an empty write without `IO.iodata_length/1`, and a frame
+  header is one binary of the book's nine `encOctet` octets.
+
 ## 0.2.0 — 2026-12-03
 
 * HTTP/2 (RFC 9113), on by default. Over TLS, ALPN offers

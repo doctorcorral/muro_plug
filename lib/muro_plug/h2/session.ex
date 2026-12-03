@@ -127,11 +127,12 @@ defmodule MuroPlug.H2.Session do
   defp flush(socket, %__MODULE__{} = s) do
     {events, conn} = Connection.take_events(s.conn)
     {out, conn} = Connection.take_out(conn)
-    s = %{s | conn: conn}
-    {replies, others} = Enum.split_with(events, &match?({:reply, _, _}, &1))
-    s = Enum.reduce(others, s, &event/2)
+    {replies, s} = apply_events(events, [], %{s | conn: conn})
 
-    result = if IO.iodata_length(out) == 0, do: :ok, else: Socket.send(socket, out)
+    # Every queued frame has at least its 9-octet header, so an empty
+    # queue is the only empty write.
+    wrote = out != []
+    result = if wrote, do: Socket.send(socket, out), else: :ok
     reply(replies, result)
 
     cond do
@@ -142,7 +143,7 @@ defmodule MuroPlug.H2.Session do
         flush(socket, %{s | conn: Connection.resume(s.conn), seen: now()})
 
       true ->
-        s = if IO.iodata_length(out) > 0, do: %{s | seen: now()}, else: s
+        s = if wrote, do: %{s | seen: now()}, else: s
 
         # Events the workers' calls produced while this turn ran are
         # picked up on the next message; only a drained connection that
@@ -186,6 +187,15 @@ defmodule MuroPlug.H2.Session do
   defp more(socket, s) do
     if s.conn.events == [] and s.conn.out == [], do: {:continue, s}, else: flush(socket, s)
   end
+
+  # Act on every event but the replies, in order; the replies wait for
+  # the write and come back oldest first.
+  defp apply_events([], replies, s), do: {:lists.reverse(replies), s}
+
+  defp apply_events([{:reply, _, _} = r | rest], replies, s),
+    do: apply_events(rest, [r | replies], s)
+
+  defp apply_events([ev | rest], replies, s), do: apply_events(rest, replies, event(ev, s))
 
   defp reply(replies, result) do
     for {:reply, {pid, ref}, answer} <- replies do

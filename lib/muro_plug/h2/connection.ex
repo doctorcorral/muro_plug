@@ -1301,14 +1301,24 @@ defmodule MuroPlug.H2.Connection do
   defp event(c, ev), do: %{c | events: [ev | c.events]}
   defp reply(c, from, result), do: event(c, {:reply, from, result})
 
-  defp frame(type, flags, sid, payload) do
-    len = IO.iodata_length(payload)
-    hdr = for i <- 0..8, into: <<>>, do: <<Frame.encOctet(len, type, flags, sid, i)>>
+  defp frame(type, flags, sid, payload),
+    do: frame(type, flags, sid, payload, IO.iodata_length(payload))
+
+  # The nine octets of the header are the book's `encOctet`, in order.
+  defp frame(type, flags, sid, payload, len) do
+    hdr =
+      <<Frame.encOctet(len, type, flags, sid, 0), Frame.encOctet(len, type, flags, sid, 1),
+        Frame.encOctet(len, type, flags, sid, 2), Frame.encOctet(len, type, flags, sid, 3),
+        Frame.encOctet(len, type, flags, sid, 4), Frame.encOctet(len, type, flags, sid, 5),
+        Frame.encOctet(len, type, flags, sid, 6), Frame.encOctet(len, type, flags, sid, 7),
+        Frame.encOctet(len, type, flags, sid, 8)>>
+
     [hdr, payload]
   end
 
   defp put_frame(c, type, flags, sid, payload) do
-    push(c, frame(type, flags, sid, payload), 9 + IO.iodata_length(payload))
+    len = IO.iodata_length(payload)
+    push(c, frame(type, flags, sid, payload, len), 9 + len)
   end
 
   defp push(c, iodata, size), do: %{c | out: [iodata | c.out], out_size: c.out_size + size}
