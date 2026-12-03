@@ -13,12 +13,12 @@ defmodule MuroPlug do
 
   HTTP/2 is the checked `h2`, `hpack`, and `h2sem` books
   (`priv/muro/http2/`, emitted into `MuroPlug.H2.Frame`,
-  `MuroPlug.H2.Hpack`, and `MuroPlug.H2.Sem`). `MuroPlug.H2.Connection`
+  `MuroPlug.H2.Hpack`, and `MuroPlug.H2.Sem`). MuroPlug.H2.Connection
   is a pure value that applies the books' transitions to bytes (frames,
   the stream state table, HPACK, flow-control windows, field and
-  `content-length` validation). `MuroPlug.H2.Session` runs one in the
+  `content-length` validation). MuroPlug.H2.Session runs one in the
   connection's process, and each stream's Plug call runs in its own
-  process (`MuroPlug.H2.Worker`, `MuroPlug.H2.Adapter`). Streams are
+  process (MuroPlug.H2.Worker, `MuroPlug.H2.Adapter`). Streams are
   multiplexed; a request body is read as DATA arrives, and a response
   waits for the peer's flow-control windows.
 

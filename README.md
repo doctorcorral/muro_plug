@@ -140,7 +140,7 @@ dependency already) is what applications call.
   Plug-supplied `sec-websocket-extensions`). If `:compress` is enabled
   and the client offered a valid RFC 7692 `permessage-deflate`, the 101
   includes the negotiated `Sec-WebSocket-Extensions` value. Then it
-  runs `MuroPlug.WebSocket.Connection` on the same
+  runs MuroPlug.WebSocket.Connection on the same
   `ThousandIsland.Socket`. Bytes the client sent after the upgrade
   request (a pipelined first frame) are the first frame bytes.
 * Framing: client frames must be masked; server frames are not. 7-,
@@ -250,7 +250,7 @@ upgrade_adapter(:websocket) ──▶ Adapter.upgrade/3 checks the handshake
   past 16384, or a chunk tail past 16384) from the socket, and rendering
   status lines and headers.
 * WebSocket framing after a `101` (`MuroPlug.WebSocket`,
-  `MuroPlug.WebSocket.Frame`, `MuroPlug.WebSocket.Connection`) is host
+  MuroPlug.WebSocket.Frame, MuroPlug.WebSocket.Connection) is host
   code; muro-http has no WebSocket book yet. The book still decides the
   HTTP/1.1 upgrade request itself.
 
@@ -314,11 +314,11 @@ muro-http
 [`1b62a3e`](https://github.com/murolang/muro-http/commit/1b62a3e),
 emitted by `mix muro.gen` into `MuroPlug.H2.Frame`, `MuroPlug.H2.Hpack`
 and `MuroPlug.H2.Sem`, each with its generated `test/h2_*_book_test.exs`.
-`MuroPlug.H2.Connection` is a value (bytes in, bytes and events out) that
+MuroPlug.H2.Connection is a value (bytes in, bytes and events out) that
 applies those transitions; it keeps only what the books leave to a host
 (buffers, the stream table, the dynamic table's strings, the frame
-queue), after muro-http's `c/host_h2.c`. `MuroPlug.H2.Session` runs a
-connection in the Thousand Island handler process, `MuroPlug.H2.Worker`
+queue), after muro-http's `c/host_h2.c`. MuroPlug.H2.Session runs a
+connection in the Thousand Island handler process, MuroPlug.H2.Worker
 and `MuroPlug.H2.Adapter` run a stream's Plug. A peer that sends too many
 RST_STREAMs (rapid reset, CVE-2023-44487) is sent GOAWAY
 `ENHANCE_YOUR_CALM`.

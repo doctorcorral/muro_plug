@@ -2,7 +2,7 @@ defmodule MuroPlug.H2.Adapter do
   @moduledoc """
   The `Plug.Conn.Adapter` for one HTTP/2 stream on `MuroPlug`.
 
-  A stream's Plug runs in its own process (`MuroPlug.H2.Worker`), so a
+  A stream's Plug runs in its own process (MuroPlug.H2.Worker), so a
   slow request never holds up another stream of the connection. The
   connection's process owns the socket, the stream table, the HPACK
   table, and the flow-control windows. This module talks to it with

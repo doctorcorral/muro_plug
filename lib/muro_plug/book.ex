@@ -58,7 +58,7 @@ defmodule MuroPlug.Book do
 
   The carried deadline is always 0, so the book arms `now + idle` on
   each read. Thousand Island's `read_timeout` is that same idle budget
-  and delivers the NOW fact (`MuroPlug.Handler.handle_timeout/2`), so
+  and delivers the NOW fact (MuroPlug.Handler.handle_timeout/2), so
   the book's `wake` is not re-armed by the host.
   """
   @spec step(st(), atom(), binary(), map(), non_neg_integer(), non_neg_integer()) :: out()

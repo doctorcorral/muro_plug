@@ -27,8 +27,8 @@
 * The protocol is the checked HTTP/2 books of muro-http at `1b62a3e`
   (`h2.muro`, `hpack.muro`, `h2sem.muro`), vendored under
   `priv/muro/http2/` and emitted into `MuroPlug.H2.Frame`,
-  `MuroPlug.H2.Hpack` and `MuroPlug.H2.Sem`. `MuroPlug.H2.Connection`
-  applies their transitions; `MuroPlug.H2.Session`, `MuroPlug.H2.Worker`
+  `MuroPlug.H2.Hpack` and `MuroPlug.H2.Sem`. MuroPlug.H2.Connection
+  applies their transitions; MuroPlug.H2.Session, MuroPlug.H2.Worker
   and `MuroPlug.H2.Adapter` map streams to `Plug.Conn`, one process per
   stream, with streamed request bodies and flow-controlled responses.
 * **Changed:** with TLS, ALPN now offers `h2` first, so an HTTP/2 client
