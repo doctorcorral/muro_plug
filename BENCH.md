@@ -8,7 +8,7 @@ Cowboy serve the same `BenchHello.Plug` (HTTP/1.1, `200` with body
 `Phoenix.Endpoint.Cowboy2Adapter`).
 
 The first sitting is the tree before the compile-time inline. The
-second is the same script after `Mix.Tasks.Compile.MuroStep` inlines
+second is the same script after `Mix.Tasks.Compile.MuroInline` inlines
 the emitted word-sized predicates. `lib/muro_plug/step.ex` is still the
 bytes `mix muro.gen` writes (body sha256
 `30fccbe9885cf662357fecda7a915474f2fd74e22eb4ef6e068fba3aba4cbc1d`).
@@ -218,8 +218,9 @@ A partial header is not cheap.
 
 ## What the inline changes
 
-`Mix.Tasks.Compile.MuroStep` in `mix.exs` compiles `lib/muro_plug/step.ex`
-again with `@compile {:inline, ...}` on the word-sized predicates
+`Mix.Tasks.Compile.MuroInline` in `mix.exs` compiles `lib/muro_plug/step.ex`
+again with `@compile [:inline, {:inline_size, 100}]` on top of
+`@compile {:inline, ...}` on the word-sized predicates
 (`u64eq`, `u8eq`, `muro__and`, `muro__or`, and the other scan flags).
 The emitter writes every helper as an exported function, so the Erlang
 compiler leaves those calls in the first beam. The book source stays
