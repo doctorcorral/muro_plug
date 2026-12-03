@@ -511,9 +511,37 @@ defmodule MuroPlug.TLSTest do
       assert_raise ArgumentError, ~r/unknown :http2_options \[:nope\]/, fn ->
         opts!(http2_options: [nope: 1])
       end
+    end
 
-      assert_raise ArgumentError, ~r/:max_fields must be a positive integer, got 0/, fn ->
-        opts!(http2_options: [max_fields: 0])
+    test "out-of-range :http2_options raise at startup; the bounds are accepted" do
+      # RFC 9113 6.5.2 / 6.9.1, and host limits for the last two.
+      bounds = [
+        {:max_frame_size, 16_384, 16_777_215, [16_383, 16_777_216]},
+        {:initial_window_size, 0, 2_147_483_647, [-1, 2_147_483_648]},
+        {:connection_window, 65_535, 2_147_483_647, [65_534, 2_147_483_648]},
+        {:max_concurrent_streams, 0, 4_294_967_295, [-1, 4_294_967_296]},
+        {:header_table_size, 0, 4_294_967_295, [-1, 4_294_967_296]},
+        {:max_header_block, 1, 4_294_967_295, [0, 4_294_967_296]},
+        {:max_fields, 1, 4_294_967_295, [0, 4_294_967_296]}
+      ]
+
+      for {k, lo, hi, bads} <- bounds do
+        assert opts!(http2_options: [{k, lo}])[:handler_options].http2[k] == lo
+        assert opts!(http2_options: [{k, hi}])[:handler_options].http2[k] == hi
+
+        for bad <- bads do
+          assert_raise ArgumentError,
+                       ~r/:http2_options :#{k} must be in #{lo}..#{hi}, got #{bad}/,
+                       fn ->
+                         opts!(http2_options: [{k, bad}])
+                       end
+        end
+
+        assert_raise ArgumentError,
+                     ~r/:http2_options :#{k} must be in #{lo}..#{hi}, got 1.0/,
+                     fn ->
+                       opts!(http2_options: [{k, 1.0}])
+                     end
       end
     end
 

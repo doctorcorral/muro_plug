@@ -27,6 +27,10 @@
 * Hex muro is `0.22.72` (`step.ex` differs only in its header).
 * Tests: Mint and a raw frame client with HPAX, plus the three generated
   book test files. `mint` is a test-only dependency.
+* `:http2_options` values are checked against their RFC 9113 (or host)
+  ranges at startup. `WINDOW_UPDATE` increments past `2^31-1` are split
+  so the 31-bit frame field cannot raise. `send_file` on 1xx/204/304
+  omits `content-length`, matching `send_resp/4`.
 
 ## 0.1.1 — 2026-12-02
 

@@ -128,6 +128,18 @@ defmodule MuroPlug.H2ConnectionTest do
     assert {[{7, 0, 0, <<0::32, 0::32>>}], _} = out(c)
   end
 
+  test "a WINDOW_UPDATE increment past 2^31-1 does not raise ArgumentError" do
+    # A host option this large is refused at startup; Connection.new/1
+    # is still reachable and must not raise when encoding the increment.
+    handshake = H2Raw.preface() <> H2Raw.frame(:settings, 0, 0, <<>>)
+    c = Connection.new(connection_window: 5_000_000_000)
+    {_, c} = out(c)
+    c = Connection.input(c, handshake)
+    {fs, _} = out(c)
+    windows = for {8, _, _, <<0::1, incr::31>>} <- fs, do: incr
+    assert Enum.all?(windows, &(&1 <= 0x7FFFFFFF))
+  end
+
   describe "MuroPlug.H2.Headers" do
     test "encode/1 is decoded by an independent HPACK implementation" do
       fields = [

@@ -92,8 +92,12 @@ defmodule MuroPlug.H2.Adapter do
       end
 
     bodyless = bodyless?(status)
+    # Match send_resp/4: 1xx/204/304 omit content-length; HEAD and
+    # ordinary statuses keep the length of the file (and send no body
+    # for HEAD or a zero-length file).
+    extra = if bodyless, do: [], else: [content_length(length)]
 
-    case block(status, headers, [content_length(length)]) do
+    case block(status, headers, extra) do
       {:ok, block} when bodyless or length == 0 or p.head ->
         deliver(p, {:headers, block, true}, nil)
 

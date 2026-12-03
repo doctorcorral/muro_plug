@@ -53,6 +53,8 @@ defmodule MuroPlug.H2.Connection do
 
   @rst_window_ms 10_000
   @rst_limit 1_000
+  # RFC 9113 6.9: a WINDOW_UPDATE increment is a 31-bit integer.
+  @max_window 0x7FFFFFFF
 
   defmodule Strm do
     @moduledoc false
@@ -961,14 +963,26 @@ defmodule MuroPlug.H2.Connection do
     end
   end
 
-  defp send_connection_window(c, 0), do: c
+  defp send_connection_window(c, incr) when incr <= 0, do: c
 
   defp send_connection_window(c, incr) do
     case wu_apply(0, c.recv_conn, incr) do
-      {:ok, w} -> put_frame(%{c | recv_conn: w}, @window_update, 0, 0, <<0::1, incr::31>>)
+      {:ok, w} -> put_window_updates(%{c | recv_conn: w}, 0, incr)
       {_, code} -> goaway(c, code)
     end
   end
+
+  # Encode one or more WINDOW_UPDATE frames. An increment past 2^31-1 is
+  # split so `<<0::1, incr::31>>` can never raise ArgumentError.
+  defp put_window_updates(c, sid, incr) when is_integer(incr) and incr > 0 do
+    {chunk, rest} =
+      if incr > @max_window, do: {@max_window, incr - @max_window}, else: {incr, 0}
+
+    c = put_frame(c, @window_update, 0, sid, <<0::1, chunk::31>>)
+    if rest > 0, do: put_window_updates(c, sid, rest), else: c
+  end
+
+  defp put_window_updates(c, _sid, _incr), do: c
 
   # Octets the peer sent on the connection are paid back in batches.
   defp conn_credit(c, n) do
@@ -993,7 +1007,7 @@ defmodule MuroPlug.H2.Connection do
           {:ok, w} ->
             c
             |> put_stream(%{s | recv_win: w, pending_wu: 0})
-            |> put_frame(@window_update, 0, s.id, <<0::1, pending::31>>)
+            |> put_window_updates(s.id, pending)
 
           {:conn, code} ->
             goaway(c, code)

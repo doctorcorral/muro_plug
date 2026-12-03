@@ -103,6 +103,8 @@ defmodule MuroPlug.H2App do
   end
 
   defp route(_, ["file"], conn, _), do: send_file(conn, 200, __ENV__.file, 0, 100)
+  defp route(_, ["file_204"], conn, _), do: send_file(conn, 204, __ENV__.file, 0, 100)
+  defp route(_, ["file_304"], conn, _), do: send_file(conn, 304, __ENV__.file, 0, 100)
   defp route(_, ["file_off"], conn, _), do: send_file(conn, 200, __ENV__.file, 10, :all)
   defp route(_, ["file_past"], conn, _), do: send_file(conn, 200, __ENV__.file, 10_000_000, :all)
   defp route(_, ["big"], conn, opts), do: send_file(conn, 200, opts[:big], 0, :all)

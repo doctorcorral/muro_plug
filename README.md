@@ -266,10 +266,13 @@ HTTP/2 is on unless `http2: false`:
   (`PRI * HTTP/2.0 ...`) is h2c with prior knowledge (RFC 9113 3.3).
   Anything else is HTTP/1.1. The `Upgrade: h2c` request upgrade of RFC
   7540 is not served.
-* `:http2_options` sets `:max_concurrent_streams` (100),
-  `:initial_window_size` (65_535, per stream), `:connection_window`
-  (1_048_576), `:max_frame_size` (16_384), `:header_table_size`
-  (4_096), `:max_header_block` (65_536 octets) and `:max_fields` (128).
+* `:http2_options` sets `:max_concurrent_streams` (100, `0..2^32-1`),
+  `:initial_window_size` (65_535, per stream, `0..2^31-1`),
+  `:connection_window` (1_048_576, `65_535..2^31-1`), `:max_frame_size`
+  (16_384, `16_384..16_777_215`), `:header_table_size` (4_096,
+  `0..2^32-1`), `:max_header_block` (65_536 octets, `1..2^32-1`) and
+  `:max_fields` (128, `1..2^32-1`). Values outside those ranges raise
+  `ArgumentError` at startup.
   `:max_body` (413) and `:idle_timeout` (GOAWAY NO_ERROR when no stream
   is open and nothing was sent or received) apply as in HTTP/1.1.
 

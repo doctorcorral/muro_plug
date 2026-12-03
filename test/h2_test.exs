@@ -192,6 +192,22 @@ defmodule MuroPlug.H2Test do
       assert {r.status, r.body, header(r, "content-length")} == {200, "", "0"}
     end
 
+    test "send_file on 204 and 304 omits content-length and sends no body, like send_resp", %{
+      c: c
+    } do
+      Enum.reduce([204, 304], c, fn code, c ->
+        {c, r} = get(c, "/file_#{code}")
+        assert {r.status, r.body, header(r, "content-length")} == {code, "", nil}
+        c
+      end)
+    end
+
+    test "HEAD of send_file keeps content-length and sends no body", %{c: c} do
+      {c, ref} = MintClient.request(c, "HEAD", "/file")
+      {_c, r} = MintClient.await(c, ref)
+      assert {r.status, r.body, header(r, "content-length")} == {200, "", "100"}
+    end
+
     test "a 2.5 MiB file and a mid-file slice leave in order through the windows", %{
       c: c,
       big: big

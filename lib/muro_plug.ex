@@ -56,15 +56,20 @@ defmodule MuroPlug do
       (RFC 9113 3.3). HTTP/1.1 is served on the same port otherwise.
       The `Upgrade: h2c` request upgrade (RFC 7540 3.2, removed from
       RFC 9113) is not served. `false` serves HTTP/1.1 only.
-    * `:http2_options` — HTTP/2 settings: `:max_concurrent_streams`
-      (`100`), `:initial_window_size` (`65_535`, the per-stream receive
-      window), `:connection_window` (`1_048_576`, the connection receive
-      window), `:max_frame_size` (`16_384`), `:header_table_size`
-      (`4_096`), `:max_header_block` (`65_536`, octets of one header
-      block), and `:max_fields` (`128`, fields in one header block).
-      `:max_body` and `:idle_timeout` apply to HTTP/2 too: a request
-      body past `:max_body` gets 413, and a connection with no stream
-      and no traffic for `:idle_timeout` is sent GOAWAY and closed.
+    * `:http2_options` — HTTP/2 settings, each checked at startup
+      against its RFC 9113 (or host) range; a value outside it raises
+      `ArgumentError`: `:max_concurrent_streams` (`100`, `0..2^32-1`),
+      `:initial_window_size` (`65_535`, the per-stream receive window,
+      `0..2^31-1`), `:connection_window` (`1_048_576`, the connection
+      receive window, `65_535..2^31-1`; WINDOW_UPDATE cannot shrink the
+      default 65_535 and cannot exceed `2^31-1`), `:max_frame_size`
+      (`16_384`, `16_384..16_777_215`), `:header_table_size` (`4_096`,
+      `0..2^32-1`), `:max_header_block` (`65_536`, octets of one header
+      block, `1..2^32-1`), and `:max_fields` (`128`, fields in one
+      header block, `1..2^32-1`). `:max_body` and `:idle_timeout` apply
+      to HTTP/2 too: a request body past `:max_body` gets 413, and a
+      connection with no stream and no traffic for `:idle_timeout` is
+      sent GOAWAY and closed.
     * `:thousand_island_options` — passed to `ThousandIsland`. Its
       `:transport_options` go to the transport (`:gen_tcp` or `:ssl`).
 
@@ -138,6 +143,20 @@ defmodule MuroPlug do
     :max_fields
   ]
 
+  # SETTINGS identifiers are 32-bit (RFC 9113 6.5.1); flow-control
+  # windows are 31-bit (6.9.1). :connection_window is not a setting:
+  # it is the connection receive window the host opens after the
+  # preface, so it cannot be below the default 65_535.
+  @http2_option_ranges %{
+    max_concurrent_streams: 0..0xFFFFFFFF,
+    initial_window_size: 0..0x7FFFFFFF,
+    connection_window: 65_535..0x7FFFFFFF,
+    max_frame_size: 16_384..0xFFFFFF,
+    header_table_size: 0..0xFFFFFFFF,
+    max_header_block: 1..0xFFFFFFFF,
+    max_fields: 1..0xFFFFFFFF
+  }
+
   @doc "A child spec for a MuroPlug server."
   @spec child_spec(keyword()) :: Supervisor.child_spec()
   def child_spec(opts) when is_list(opts) do
@@ -209,13 +228,7 @@ defmodule MuroPlug do
                     "expected #{inspect(@http2_options)}"
         end
 
-        for {k, v} <- h2 do
-          unless is_integer(v) and v > 0 do
-            raise ArgumentError,
-                  "MuroPlug: :http2_options #{inspect(k)} must be a positive integer, " <>
-                    "got #{inspect(v)}"
-          end
-        end
+        Enum.each(h2, fn {k, v} -> http2_option!(k, v) end)
 
         Map.new(h2)
 
@@ -224,6 +237,16 @@ defmodule MuroPlug do
 
       other ->
         raise ArgumentError, "MuroPlug: invalid :http2 #{inspect(other)}, expected a boolean"
+    end
+  end
+
+  defp http2_option!(k, v) do
+    range = Map.fetch!(@http2_option_ranges, k)
+
+    unless is_integer(v) and v in range do
+      raise ArgumentError,
+            "MuroPlug: :http2_options #{inspect(k)} must be in #{inspect(range)}, " <>
+              "got #{inspect(v)}"
     end
   end
 
