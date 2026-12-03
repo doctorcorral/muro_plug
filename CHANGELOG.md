@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+* Re-emitted `MuroPlug.Step` and the HTTP/2 books with muro `0.24.10`
+  (lifted byte folds, dropped in-range U64 masks, and the emitter's
+  own `@compile {:inline, ...}`). `MuroInline` is kept: the
+  module-wide `{:inline_size, 100}` inliner still measures faster
+  (about +10–13% on HTTP/2, +3–5% on HTTP/1.1). `h2load` hello Plug
+  vs the previous tree: h2c +34–39%, TLS h2 +30–33%, HTTP/1.1
+  +8–10%. `BENCH.md` has the table. `bench/h2load.sh` is the harness.
 * The HTTP/2 books (`MuroPlug.H2.Frame`, `MuroPlug.H2.Hpack`,
   `MuroPlug.H2.Sem`) and `MuroPlug.Step` are compiled with the Erlang
   inliner (`@compile [:inline, {:inline_size, 100}]`, plus the step's

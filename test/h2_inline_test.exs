@@ -1,8 +1,8 @@
 defmodule MuroPlug.H2InlineTest do
-  # The HTTP/2 books are emitted without `@compile`, so every word
-  # helper (`same`, `wor`, `wand`, ...) would stay a call. The mix
-  # compiler recompiles each one with the Erlang inliner on. This checks
-  # the beams that mix wrote.
+  # muro 0.24.10 writes `@compile {:inline, ...}` on the word helpers,
+  # and `Mix.Tasks.Compile.MuroInline` still recompiles each book with
+  # the module-wide Erlang inliner (`:inline`, `{:inline_size, 100}`).
+  # This checks the beams that mix wrote.
   use ExUnit.Case, async: true
 
   @helpers [isNil: 1, same: 2, wnot: 1, wor: 2, wand: 2, has: 2, inRange: 3]

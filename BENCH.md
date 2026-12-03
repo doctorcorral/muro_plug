@@ -406,3 +406,37 @@ are under the run-to-run spread of the table above.
 What is still slower is mostly in the emitted code: masks on function
 arguments, byte folds that build closures per octet, and static-table
 lookups that are nested `case` chains (`staticFull`, `staticNameIx`).
+
+
+## HTTP/2 and HTTP/1.1 with h2load, after muro 0.24.10
+
+`bench/h2load.sh` drives `h2load` (nghttp2 1.71.0) `-c 64 -t 4 -D 10`,
+a discarded 3 s warmup, then the median of five 10 s runs. Server on
+CPUs 0–3, `h2load` on 4–7 (`taskset`), `MIX_ENV=prod`, Elixir 1.20.4,
+OTP 29, TLS 1.3 with an ECDSA P-256 certificate. The box is a 4-core /
+8-thread Intel Core i7-4870HQ @ 2.50 GHz (16 GiB), governor
+`schedutil`. The same hello-world Plug. "Before" is this repository's
+`main` immediately before the 0.24.10 re-emit (muro_plug 0.2.0 plus the
+HTTP/2 inliner). Bandit 1.15.0 ran in the same sitting. Every run had
+zero failed, errored or timed-out requests.
+
+| protocol | muro_plug, before | muro_plug 0.24.10 | change | Bandit 1.15.0 |
+| --- | ---: | ---: | ---: | ---: |
+| TLS h2 `-m 1` | 9,922 | 13,193 | +33% | 15,425 |
+| TLS h2 `-m 100` | 10,876 | 14,155 | +30% | 16,119 |
+| h2c `-m 1` | 11,788 | 15,831 | +34% | 19,941 |
+| h2c `-m 100` | 13,523 | 18,807 | +39% | 22,405 |
+| TLS HTTP/1.1 | 15,339 | 16,514 | +8% | 22,529 |
+| HTTP/1.1 | 22,183 | 24,443 | +10% | 36,746 |
+
+Median p50 at `-m 1`: TLS h2 3.85 ms → 2.81 ms, h2c 3.14 ms → 2.39 ms.
+
+muro 0.24.10 drops in-range U64 masks, lifts byte folds out of
+per-octet closures, and writes `@compile {:inline, ...}` on the book
+helpers. `MuroInline` is still applied: the same 0.24.10 books
+compiled without the module-wide `{:inline_size, 100}` inliner were
+about 10–13% slower on HTTP/2 and 3–5% slower on HTTP/1.1.
+
+`bench/lib/bench_hello/application.ex` accepts `BENCH_SCHEME=https`
+(with `BENCH_CERT` and `BENCH_KEY`) so the TLS rows use the same
+Plug as the plaintext ones.

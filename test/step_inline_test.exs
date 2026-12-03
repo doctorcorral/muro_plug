@@ -1,7 +1,7 @@
 defmodule MuroPlug.StepInlineTest do
-  # The emitter writes no `@compile {:inline, ...}`, and OTP leaves
-  # local calls as calls unless that attribute lists them. The mix
-  # compiler injects the list. This checks the beam that mix loaded.
+  # muro 0.24.10 writes `@compile {:inline, ...}` on helpers, and the
+  # mix compiler still injects the step's word-predicate list plus the
+  # module-wide inliner. This checks the beam that mix loaded.
   use ExUnit.Case, async: true
 
   test "the compiled step beam has no local calls to the inlined helpers" do

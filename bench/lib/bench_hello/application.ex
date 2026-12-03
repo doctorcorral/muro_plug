@@ -19,12 +19,31 @@ defmodule BenchHello.Application do
     port = String.to_integer(System.get_env("BENCH_PORT", "4017"))
     ip = {127, 0, 0, 1}
 
+    # BENCH_SCHEME=https serves TLS from BENCH_CERT and BENCH_KEY (HTTP/2
+    # and HTTP/1.1 by ALPN). The default plaintext listener answers
+    # HTTP/1.1 and HTTP/2 with prior knowledge (h2c).
+    scheme_opts =
+      case System.get_env("BENCH_SCHEME", "http") do
+        "http" ->
+          [scheme: :http]
+
+        "https" ->
+          [
+            scheme: :https,
+            certfile: System.fetch_env!("BENCH_CERT"),
+            keyfile: System.fetch_env!("BENCH_KEY")
+          ]
+
+        other ->
+          raise "BENCH_SCHEME must be http or https, got #{other}"
+      end
+
     case System.get_env("BENCH_SERVER", "muro") do
       "muro" ->
-        {MuroPlug, plug: BenchHello.Plug, scheme: :http, ip: ip, port: port}
+        {MuroPlug, [plug: BenchHello.Plug, ip: ip, port: port] ++ scheme_opts}
 
       "bandit" ->
-        {Bandit, plug: BenchHello.Plug, scheme: :http, ip: ip, port: port}
+        {Bandit, [plug: BenchHello.Plug, ip: ip, port: port] ++ scheme_opts}
 
       "cowboy" ->
         {Plug.Cowboy, scheme: :http, plug: BenchHello.Plug, options: [ip: ip, port: port]}
