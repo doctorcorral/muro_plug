@@ -9,11 +9,13 @@ defmodule MuroPlug.MixProject do
       compilers: Mix.compilers() ++ [:muro_inline],
       start_permanent: Mix.env() == :prod,
       deps: deps(),
-      # test_helper.exs loads the HTTP/2 test clients and app.
+      # test_helper.exs loads the HTTP/2 test clients and app, and the
+      # stress suite's support module.
       test_ignore_filters: [
         &String.ends_with?(&1, "test_helper.exs"),
         &String.ends_with?(&1, "h2_clients.exs"),
-        &String.ends_with?(&1, "h2_app.exs")
+        &String.ends_with?(&1, "h2_app.exs"),
+        &String.ends_with?(&1, "stress_support.exs")
       ],
       description:
         "A Plug and Phoenix adapter for an Elixir-emitted muro-http server on Thousand Island.",
