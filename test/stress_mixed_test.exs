@@ -202,7 +202,17 @@ defmodule MuroPlug.StressMixedTest do
       end
 
     h1 = for _ <- 1..6, do: Stress.h1(server)
-    {:ok, handlers} = ThousandIsland.connection_pids(server.pid)
+
+    # Opening 18 sockets does not mean Thousand Island has registered
+    # every connection process yet.
+    handlers =
+      Stress.eventually(fn ->
+        case ThousandIsland.connection_pids(server.pid) do
+          {:ok, pids} when length(pids) >= 18 -> pids
+          _ -> false
+        end
+      end)
+
     assert length(handlers) == 18
     holds = Stress.await_reports(:hold, 18)
     ws_pids = Stress.await_reports(:ws, 6)
