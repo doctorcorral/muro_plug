@@ -15,11 +15,21 @@ defmodule MuroPlug.PhoenixAdapter do
 
   The `:http` and `:https` keyword lists are each passed to
   `MuroPlug.child_spec/1` (`:port`, `:ip`, `:max_body`,
-  `:idle_timeout`, `:thousand_island_options`, and for `:https` the TLS
-  options listed there). Either or both may be set: each one is its
+  `:idle_timeout`, `:http2`, `:http2_options`,
+  `:thousand_island_options`, and for `:https` the TLS options listed
+  there). Either or both may be set: each one is its
   own MuroPlug server under the endpoint's supervisor, with child id
   `{endpoint, scheme}`. Relative TLS file paths in `:https` resolve
   against the endpoint's `:otp_app`, as in Plug.Cowboy and Bandit.
+
+  HTTP/2 is on by default: `:https` negotiates it with ALPN `"h2"`, and
+  `:http` accepts h2c with prior knowledge next to HTTP/1.1 on the same
+  port. Each HTTP/2 stream runs the endpoint in its own process, so
+  `Plug.Conn.get_http_protocol/1` is `:"HTTP/2"` and streams do not
+  block each other. Set `http2: false` in the `:http` or `:https` list
+  to serve HTTP/1.1 only. Browsers open WebSockets over HTTP/1.1 and
+  Phoenix's `websocket:` transport needs no change; a WebSocket upgrade
+  on an HTTP/2 stream is refused.
 
   WebSockets work on either scheme (`ws://` and `wss://`): Phoenix's
   socket transport calls `WebSockAdapter.upgrade/4`, which hands

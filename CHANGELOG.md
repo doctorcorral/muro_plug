@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+* HTTP/2 (RFC 9113), on by default. Over TLS, ALPN offers
+  `["h2", "http/1.1"]`; over TCP, a connection that starts with the
+  HTTP/2 preface is h2c with prior knowledge. HTTP/1.1 is served on the
+  same port otherwise. `http2: false` serves HTTP/1.1 only and keeps ALPN
+  at `["http/1.1"]`. New options: `:http2` and `:http2_options`
+  (`:max_concurrent_streams`, `:initial_window_size`,
+  `:connection_window`, `:max_frame_size`, `:header_table_size`,
+  `:max_header_block`, `:max_fields`).
+* The protocol is the checked HTTP/2 books of muro-http at `1b62a3e`
+  (`h2.muro`, `hpack.muro`, `h2sem.muro`), vendored under
+  `priv/muro/http2/` and emitted into `MuroPlug.H2.Frame`,
+  `MuroPlug.H2.Hpack` and `MuroPlug.H2.Sem`. `MuroPlug.H2.Connection`
+  applies their transitions; `MuroPlug.H2.Session`, `MuroPlug.H2.Worker`
+  and `MuroPlug.H2.Adapter` map streams to `Plug.Conn`, one process per
+  stream, with streamed request bodies and flow-controlled responses.
+* **Changed:** with TLS, ALPN now offers `h2` first, so an HTTP/2 client
+  gets HTTP/2. Pass `http2: false` for the previous behavior. Any
+  `:alpn_preferred_protocols` other than `["h2", "http/1.1"]` (or
+  `["http/1.1"]`) raises `ArgumentError`.
+* On HTTP/2 a Plug that raises answers `Plug.Exception.status/1`;
+  WebSocket upgrades and server push are refused, and WebSockets stay on
+  HTTP/1.1.
+* Hex muro is `0.22.72` (`step.ex` differs only in its header).
+* Tests: Mint and a raw frame client with HPAX, plus the three generated
+  book test files. `mint` is a test-only dependency.
+* `:http2_options` values are checked against their RFC 9113 (or host)
+  ranges at startup. `WINDOW_UPDATE` increments past `2^31-1` are split
+  so the 31-bit frame field cannot raise. `send_file` on 1xx/204/304
+  omits `content-length`, matching `send_resp/4`.
+
 ## 0.1.1 — 2026-12-02
 
 * Point the Hex package links, ExDoc source, and README at the

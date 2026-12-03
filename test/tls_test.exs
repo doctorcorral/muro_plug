@@ -115,8 +115,12 @@ defmodule MuroPlug.TLSTest do
     assert header(r, "content-length") == Integer.to_string(byte_size(r.body))
   end
 
-  test "the TLS handshake advertises HTTP/1.1 only", %{port: port} do
+  test "the TLS handshake prefers h2 and falls back to HTTP/1.1", %{port: port} do
     {:tls, s} = connect_tls(port, alpn_advertised_protocols: ["h2", "http/1.1"])
+    assert :ssl.negotiated_protocol(s) == {:ok, "h2"}
+    :ssl.close(s)
+
+    {:tls, s} = connect_tls(port, alpn_advertised_protocols: ["http/1.1"])
     assert :ssl.negotiated_protocol(s) == {:ok, "http/1.1"}
     :ok = :ssl.send(s, "GET /a HTTP/1.1\r\nHost: h\r\n\r\n")
     assert {:ok, %{status: 200, body: "GET /a"}, ""} = read({:tls, s})
@@ -463,9 +467,81 @@ defmodule MuroPlug.TLSTest do
       end
     end
 
-    test "ALPN other than http/1.1 is refused" do
-      assert_raise ArgumentError, ~r/HTTP\/1\.1 only/, fn ->
-        opts!(TestCert.server_options() ++ [alpn_preferred_protocols: ["h2", "http/1.1"]])
+    test "ALPN lists: h2 with http/1.1, or http/1.1 alone; nothing else" do
+      for ok <- [["h2", "http/1.1"], ["http/1.1"]] do
+        opts = opts!(TestCert.server_options() ++ [alpn_preferred_protocols: ok])
+        assert opts[:transport_options][:alpn_preferred_protocols] == ok
+      end
+
+      for bad <- [["h2"], ["http/1.1", "h2"], ["spdy/3"], ["h2", "http/1.1", "spdy/3"]] do
+        assert_raise ArgumentError, ~r/:alpn_preferred_protocols must be/, fn ->
+          opts!(TestCert.server_options() ++ [alpn_preferred_protocols: bad])
+        end
+      end
+
+      # With HTTP/2 off, h2 may not be offered.
+      assert_raise ArgumentError, ~r/:alpn_preferred_protocols must be \["http\/1\.1"\]/, fn ->
+        opts!(
+          TestCert.server_options() ++
+            [http2: false, alpn_preferred_protocols: ["h2", "http/1.1"]]
+        )
+      end
+    end
+
+    test "http2: false keeps ALPN at http/1.1 and turns h2c off" do
+      off = opts!(TestCert.server_options() ++ [http2: false])
+      assert off[:transport_options][:alpn_preferred_protocols] == ["http/1.1"]
+      assert off[:handler_options].http2 == nil
+      assert opts!(http2: false)[:handler_options].http2 == nil
+    end
+
+    test "http2 is on by default, with :http2_options and :max_body in its settings" do
+      on = opts!(max_body: 5_000)
+      assert on[:handler_options].http2 == %{max_body: 5_000}
+
+      on = opts!(http2_options: [max_concurrent_streams: 5, max_frame_size: 32_768])
+
+      assert on[:handler_options].http2 ==
+               %{max_concurrent_streams: 5, max_frame_size: 32_768, max_body: 8_000_000}
+    end
+
+    test "invalid :http2 and :http2_options raise" do
+      assert_raise ArgumentError, ~r/invalid :http2 :maybe/, fn -> opts!(http2: :maybe) end
+
+      assert_raise ArgumentError, ~r/unknown :http2_options \[:nope\]/, fn ->
+        opts!(http2_options: [nope: 1])
+      end
+    end
+
+    test "out-of-range :http2_options raise at startup; the bounds are accepted" do
+      # RFC 9113 6.5.2 / 6.9.1, and host limits for the last two.
+      bounds = [
+        {:max_frame_size, 16_384, 16_777_215, [16_383, 16_777_216]},
+        {:initial_window_size, 0, 2_147_483_647, [-1, 2_147_483_648]},
+        {:connection_window, 65_535, 2_147_483_647, [65_534, 2_147_483_648]},
+        {:max_concurrent_streams, 0, 4_294_967_295, [-1, 4_294_967_296]},
+        {:header_table_size, 0, 4_294_967_295, [-1, 4_294_967_296]},
+        {:max_header_block, 1, 4_294_967_295, [0, 4_294_967_296]},
+        {:max_fields, 1, 4_294_967_295, [0, 4_294_967_296]}
+      ]
+
+      for {k, lo, hi, bads} <- bounds do
+        assert opts!(http2_options: [{k, lo}])[:handler_options].http2[k] == lo
+        assert opts!(http2_options: [{k, hi}])[:handler_options].http2[k] == hi
+
+        for bad <- bads do
+          assert_raise ArgumentError,
+                       ~r/:http2_options :#{k} must be in #{lo}..#{hi}, got #{bad}/,
+                       fn ->
+                         opts!(http2_options: [{k, bad}])
+                       end
+        end
+
+        assert_raise ArgumentError,
+                     ~r/:http2_options :#{k} must be in #{lo}..#{hi}, got 1.0/,
+                     fn ->
+                       opts!(http2_options: [{k, 1.0}])
+                     end
       end
     end
 
@@ -501,7 +577,7 @@ defmodule MuroPlug.TLSTest do
       assert https[:handler_options].scheme == "https"
       tls = https[:transport_options]
       assert tls[:ip] == {127, 0, 0, 1}
-      assert tls[:alpn_preferred_protocols] == ["http/1.1"]
+      assert tls[:alpn_preferred_protocols] == ["h2", "http/1.1"]
       assert tls[:versions] == [:"tlsv1.3"]
       assert tls[:certfile] == String.to_charlist(TestCert.certfile())
       refute Keyword.has_key?(tls, :otp_app)

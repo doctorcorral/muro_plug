@@ -1,7 +1,7 @@
 defmodule MuroPlug do
   @moduledoc """
-  A Plug and Phoenix adapter that serves HTTP/1.1 from the muro-http
-  book.
+  A Plug and Phoenix adapter that serves HTTP/1.1 and HTTP/2 from the
+  muro-http books.
 
   `priv/muro/http/step.muro` (and the `request.muro` it imports) are
   pinned copies of the muro-http books. `mix muro.gen` emits them with
@@ -10,6 +10,17 @@ defmodule MuroPlug do
   emitted step as a fact and does what the step's `Out` says. The
   `Plug.Conn.Adapter` (`MuroPlug.Adapter`) asks the same book how to
   frame each response. Octets stay binaries on the BEAM.
+
+  HTTP/2 is the checked `h2`, `hpack`, and `h2sem` books
+  (`priv/muro/http2/`, emitted into `MuroPlug.H2.Frame`,
+  `MuroPlug.H2.Hpack`, and `MuroPlug.H2.Sem`). `MuroPlug.H2.Connection`
+  is a pure value that applies the books' transitions to bytes (frames,
+  the stream state table, HPACK, flow-control windows, field and
+  `content-length` validation). `MuroPlug.H2.Session` runs one in the
+  connection's process, and each stream's Plug call runs in its own
+  process (`MuroPlug.H2.Worker`, `MuroPlug.H2.Adapter`). Streams are
+  multiplexed; a request body is read as DATA arrives, and a response
+  waits for the peer's flow-control windows.
 
   ## Usage
 
@@ -39,6 +50,26 @@ defmodule MuroPlug do
       total past this is 413. Defaults to `8_000_000`.
     * `:idle_timeout` — the book's idle budget in milliseconds, and
       the Thousand Island read timeout. Defaults to `60_000`.
+    * `:http2` — serve HTTP/2. Defaults to `true`: over `:https` it is
+      negotiated with ALPN `"h2"`, and over `:http` a connection that
+      starts with the HTTP/2 preface is h2c with prior knowledge
+      (RFC 9113 3.3). HTTP/1.1 is served on the same port otherwise.
+      The `Upgrade: h2c` request upgrade (RFC 7540 3.2, removed from
+      RFC 9113) is not served. `false` serves HTTP/1.1 only.
+    * `:http2_options` — HTTP/2 settings, each checked at startup
+      against its RFC 9113 (or host) range; a value outside it raises
+      `ArgumentError`: `:max_concurrent_streams` (`100`, `0..2^32-1`),
+      `:initial_window_size` (`65_535`, the per-stream receive window,
+      `0..2^31-1`), `:connection_window` (`1_048_576`, the connection
+      receive window, `65_535..2^31-1`; WINDOW_UPDATE cannot shrink the
+      default 65_535 and cannot exceed `2^31-1`), `:max_frame_size`
+      (`16_384`, `16_384..16_777_215`), `:header_table_size` (`4_096`,
+      `0..2^32-1`), `:max_header_block` (`65_536`, octets of one header
+      block, `1..2^32-1`), and `:max_fields` (`128`, fields in one
+      header block, `1..2^32-1`). `:max_body` and `:idle_timeout` apply
+      to HTTP/2 too: a request body past `:max_body` gets 413, and a
+      connection with no stream and no traffic for `:idle_timeout` is
+      sent GOAWAY and closed.
     * `:thousand_island_options` — passed to `ThousandIsland`. Its
       `:transport_options` go to the transport (`:gen_tcp` or `:ssl`).
 
@@ -50,8 +81,10 @@ defmodule MuroPlug do
   `:cipher_suite` (`:strong` or `:compatible`), `:ciphers`,
   `:versions`, `:eccs`, `:verify`, `:fail_if_no_peer_cert`, and
   `:alpn_preferred_protocols`. A key and a certificate (or
-  `:certs_keys`, or SNI) are required. The server speaks HTTP/1.1 only,
-  so ALPN advertises `"http/1.1"` and no other protocol may be listed.
+  `:certs_keys`, or SNI) are required. ALPN offers `["h2", "http/1.1"]`
+  by default, or `["http/1.1"]` with `http2: false`. The only other
+  list accepted is `["http/1.1"]` itself, which serves HTTP/1.1 over
+  TLS and leaves h2c on plain TCP; any other protocol list raises.
 
   TLS options may also sit in `thousand_island_options:
   [transport_options: ...]`; top-level ones win. `:ssl` is started
@@ -62,7 +95,16 @@ defmodule MuroPlug do
   raise `ArgumentError`.
 
   WebSocket upgrades (`ws://` over `:http`, `wss://` over `:https`) go
-  through the `WebSock` API; see `MuroPlug.WebSocket`.
+  through the `WebSock` API; see `MuroPlug.WebSocket`. They are an
+  HTTP/1.1 feature: a client that wants one must not negotiate `"h2"`
+  (RFC 8441's WebSocket over HTTP/2 is not served), and `upgrade/3` on
+  an HTTP/2 stream is refused.
+
+  Differences between the two protocols' handling of a Plug that
+  raises: HTTP/1.1 answers 500 and HTTP/2 answers
+  `Plug.Exception.status/1` of the exception (so a `Plug.Parsers`
+  error is its 4xx). A Plug that raises after
+  its response began resets the HTTP/2 stream with `INTERNAL_ERROR`.
 
   For Phoenix, see `MuroPlug.PhoenixAdapter`.
   """
@@ -89,7 +131,31 @@ defmodule MuroPlug do
     :alpn_preferred_protocols
   ]
 
-  @alpn ["http/1.1"]
+  @alpn_h1 ["http/1.1"]
+  @alpn_h2 ["h2", "http/1.1"]
+  @http2_options [
+    :max_concurrent_streams,
+    :initial_window_size,
+    :connection_window,
+    :max_frame_size,
+    :header_table_size,
+    :max_header_block,
+    :max_fields
+  ]
+
+  # SETTINGS identifiers are 32-bit (RFC 9113 6.5.1); flow-control
+  # windows are 31-bit (6.9.1). :connection_window is not a setting:
+  # it is the connection receive window the host opens after the
+  # preface, so it cannot be below the default 65_535.
+  @http2_option_ranges %{
+    max_concurrent_streams: 0..0xFFFFFFFF,
+    initial_window_size: 0..0x7FFFFFFF,
+    connection_window: 65_535..0x7FFFFFFF,
+    max_frame_size: 16_384..0xFFFFFF,
+    header_table_size: 0..0xFFFFFFFF,
+    max_header_block: 1..0xFFFFFFFF,
+    max_fields: 1..0xFFFFFFFF
+  }
 
   @doc "A child spec for a MuroPlug server."
   @spec child_spec(keyword()) :: Supervisor.child_spec()
@@ -118,6 +184,7 @@ defmodule MuroPlug do
       end
 
     idle = Keyword.get(opts, :idle_timeout, 60_000)
+    max_body = Keyword.get(opts, :max_body, 8_000_000)
     ti = Keyword.get(opts, :thousand_island_options, [])
 
     transport =
@@ -126,7 +193,8 @@ defmodule MuroPlug do
         :error -> Keyword.get(ti, :transport_options, [])
       end
 
-    {module, transport, port} = transport(scheme, opts, transport)
+    http2 = http2!(opts)
+    {module, transport, port} = transport(scheme, opts, transport, http2 != nil)
 
     Keyword.merge(ti,
       port: Keyword.get(opts, :port, port),
@@ -137,10 +205,49 @@ defmodule MuroPlug do
       handler_options: %{
         plug: plug,
         scheme: Atom.to_string(scheme),
-        max_body: Keyword.get(opts, :max_body, 8_000_000),
-        idle_timeout: idle
+        max_body: max_body,
+        idle_timeout: idle,
+        http2: http2 && Map.put(http2, :max_body, max_body)
       }
     )
+  end
+
+  # nil when HTTP/2 is off, else the settings as a map.
+  defp http2!(opts) do
+    case Keyword.get(opts, :http2, true) do
+      true ->
+        h2 = Keyword.get(opts, :http2_options, [])
+
+        case Keyword.keys(h2) -- @http2_options do
+          [] ->
+            :ok
+
+          bad ->
+            raise ArgumentError,
+                  "MuroPlug: unknown :http2_options #{inspect(bad)}, " <>
+                    "expected #{inspect(@http2_options)}"
+        end
+
+        Enum.each(h2, fn {k, v} -> http2_option!(k, v) end)
+
+        Map.new(h2)
+
+      false ->
+        nil
+
+      other ->
+        raise ArgumentError, "MuroPlug: invalid :http2 #{inspect(other)}, expected a boolean"
+    end
+  end
+
+  defp http2_option!(k, v) do
+    range = Map.fetch!(@http2_option_ranges, k)
+
+    unless is_integer(v) and v in range do
+      raise ArgumentError,
+            "MuroPlug: :http2_options #{inspect(k)} must be in #{inspect(range)}, " <>
+              "got #{inspect(v)}"
+    end
   end
 
   defp scheme!(opts) do
@@ -157,7 +264,7 @@ defmodule MuroPlug do
   # TLS options under :http would serve plain HTTP, or fail in
   # :gen_tcp. A top-level :otp_app is harmless; in transport_options it
   # would reach :gen_tcp, so it is refused there too.
-  defp transport(:http, opts, transport) do
+  defp transport(:http, opts, transport, _http2) do
     keys =
       Keyword.keys(Keyword.take(opts, @tls_options -- [:otp_app])) ++
         Keyword.keys(Keyword.take(transport, @tls_options))
@@ -173,22 +280,22 @@ defmodule MuroPlug do
   end
 
   # Top-level TLS options override the same keys in transport_options.
-  defp transport(:https, opts, transport) do
+  defp transport(:https, opts, transport, http2) do
     # As Plug.Cowboy.https/3: :ssl must run before the SSL listener.
     {:ok, _} = Application.ensure_all_started(:ssl)
     tls = Keyword.merge(transport, Keyword.take(opts, @tls_options))
 
-    case Keyword.get(tls, :alpn_preferred_protocols, @alpn) do
-      @alpn ->
-        :ok
+    default = if http2, do: @alpn_h2, else: @alpn_h1
+    alpn = Keyword.get(tls, :alpn_preferred_protocols, default)
 
-      other ->
-        raise ArgumentError,
-              "MuroPlug serves HTTP/1.1 only: :alpn_preferred_protocols must be " <>
-                "#{inspect(@alpn)}, got #{inspect(other)}"
+    unless alpn == @alpn_h1 or (http2 and alpn == @alpn_h2) do
+      raise ArgumentError,
+            "MuroPlug serves HTTP/1.1 and HTTP/2: :alpn_preferred_protocols must be " <>
+              "#{inspect(if http2, do: @alpn_h2, else: @alpn_h1)}" <>
+              "#{if http2, do: " or " <> inspect(@alpn_h1), else: ""}, got #{inspect(alpn)}"
     end
 
-    case Plug.SSL.configure(Keyword.put(tls, :alpn_preferred_protocols, @alpn)) do
+    case Plug.SSL.configure(Keyword.put(tls, :alpn_preferred_protocols, alpn)) do
       {:ok, tls} ->
         {ThousandIsland.Transports.SSL, Keyword.delete(tls, :otp_app), 4040}
 
