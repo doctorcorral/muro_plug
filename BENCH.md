@@ -24,7 +24,7 @@ HTTP decisions still come from that book.
 | RAM | 16,214,764 kB (~15.5 GiB) |
 | Governor | `powersave` (`/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor`). Not changed. |
 | Elixir / OTP | 1.20.4 / OTP 29 (erts 17.1) |
-| Load generator | oha 1.17.0 (`/home/rcc/.local/bin/oha`) |
+| Load generator | oha 1.17.0 |
 
 `taskset -c 0-3` pins the server. `taskset -c 4-7` pins oha. Those are
 not two physical cores each: each server thread shares a physical core
@@ -411,7 +411,7 @@ lookups that are nested `case` chains (`staticFull`, `staticNameIx`).
 ## HTTP/2 and HTTP/1.1 with h2load, after muro 0.24.10
 
 `bench/h2load.sh` drives `h2load` (nghttp2 1.71.0) `-c 64 -t 4 -D 10`,
-a discarded 3 s warmup, then the median of five 10 s runs. Server on
+a discarded 3 s warmup, then the median of five 10 s runs (`BENCH_RUNS` defaults to 5). Server on
 CPUs 0–3, `h2load` on 4–7 (`taskset`), `MIX_ENV=prod`, Elixir 1.20.4,
 OTP 29, TLS 1.3 with an ECDSA P-256 certificate. The box is a 4-core /
 8-thread Intel Core i7-4870HQ @ 2.50 GHz (16 GiB), governor
