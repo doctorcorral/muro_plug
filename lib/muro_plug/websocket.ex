@@ -13,7 +13,7 @@ defmodule MuroPlug.WebSocket do
   `WebSock` spec on the payload. When the Plug returns,
   `MuroPlug.Handler` writes `101 Switching Protocols` (with the response
   headers the Plug set, such as `set-cookie` or `sec-websocket-protocol`)
-  and runs `MuroPlug.WebSocket.Connection` on the same
+  and runs MuroPlug.WebSocket.Connection on the same
   `ThousandIsland.Socket`, so `ws://` and `wss://` are one code path.
 
   A handshake that fails the checks raises

@@ -21,11 +21,11 @@ defmodule MuroPlug.Handler do
   with `:websocket`, e.g. through `WebSockAdapter.upgrade/4`) leaves the
   book here: once the Plug returns, the handler writes the
   `101 Switching Protocols` and the connection becomes a
-  `MuroPlug.WebSocket.Connection`. Any bytes after the upgrade request
+  MuroPlug.WebSocket.Connection. Any bytes after the upgrade request
   are its first frame bytes. Process messages go to the `WebSock`
   module's `handle_info/2`.
 
-  HTTP/2 (`MuroPlug.H2.Session`) takes the connection when TLS
+  HTTP/2 (MuroPlug.H2.Session) takes the connection when TLS
   negotiated ALPN `"h2"`, or, over plain TCP, when the first bytes are
   the HTTP/2 connection preface (h2c with prior knowledge, RFC 9113
   3.3). The h2c upgrade of RFC 7540 3.2 is not served. Both are off
