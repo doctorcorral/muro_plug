@@ -9,14 +9,13 @@ protocol facts of a connection. Any Plug, or a
 
 ## Status
 
-Version 0.1.1 on [Hex](https://hex.pm/packages/muro_plug): HTTP/1.1 over
-TCP and over TLS (HTTPS), and WebSockets (RFC 6455, through `WebSock`)
-over both: `ws://` and `wss://`, including Phoenix channels and LiveView
-sockets, with optional RFC 7692 `permessage-deflate`.
-
-Unreleased: HTTP/2 (RFC 9113), on by default: ALPN `"h2"` over TLS and h2c
-with prior knowledge over TCP, next to HTTP/1.1 on the same port. See
-[HTTP/2](#http2) and the CHANGELOG.
+Version 0.2.0: HTTP/1.1 over TCP and over TLS (HTTPS), HTTP/2 (RFC 9113)
+on by default (ALPN `"h2"` over TLS and h2c with prior knowledge over TCP,
+next to HTTP/1.1 on the same port), and WebSockets (RFC 6455, through
+`WebSock`) over HTTP/1.1: `ws://` and `wss://`, including Phoenix channels
+and LiveView sockets, with optional RFC 7692 `permessage-deflate`. The
+HTTP/2 server passes h2spec 2.6.0, default and `--strict`, over TLS and
+h2c (see [h2spec](#h2spec)). See [HTTP/2](#http2) and the CHANGELOG.
 
 ## Usage
 
@@ -25,7 +24,7 @@ Add the [Hex](https://hex.pm/packages/muro_plug) dependency:
 ```elixir
 def deps do
   [
-    {:muro_plug, "~> 0.1.1"}
+    {:muro_plug, "~> 0.2.0"}
   ]
 end
 ```
@@ -264,8 +263,10 @@ HTTP/2 is on unless `http2: false`:
   `http/1.1`, or no ALPN, is served HTTP/1.1 as before.
 * Over plain TCP a connection whose first bytes are the HTTP/2 preface
   (`PRI * HTTP/2.0 ...`) is h2c with prior knowledge (RFC 9113 3.3).
-  Anything else is HTTP/1.1. The `Upgrade: h2c` request upgrade of RFC
-  7540 is not served.
+  Anything else is HTTP/1.1, except a first line that cannot be an
+  HTTP/1 request line (it does not end in `HTTP/1.0` or `HTTP/1.1`): that
+  is an invalid preface and gets GOAWAY `PROTOCOL_ERROR`. The first read
+  decides. The `Upgrade: h2c` request upgrade of RFC 7540 is not served.
 * `:http2_options` sets `:max_concurrent_streams` (100, `0..2^32-1`),
   `:initial_window_size` (65_535, per stream, `0..2^31-1`),
   `:connection_window` (1_048_576, `65_535..2^31-1`), `:max_frame_size`
@@ -321,6 +322,30 @@ connection in the Thousand Island handler process, `MuroPlug.H2.Worker`
 and `MuroPlug.H2.Adapter` run a stream's Plug. A peer that sends too many
 RST_STREAMs (rapid reset, CVE-2023-44487) is sent GOAWAY
 `ENHANCE_YOUR_CALM`.
+
+## h2spec
+
+`scripts/h2spec.sh` runs [h2spec](https://github.com/summerwind/h2spec)
+2.6.0 against a MuroPlug server (`scripts/h2spec_server.exs`: one TLS
+listener with ALPN `h2` and one plaintext h2c listener, on ephemeral
+`127.0.0.1` ports, with a throwaway certificate made by `openssl`). It
+runs the default suite and then `--strict` on each transport and exits
+non-zero if any case fails:
+
+```
+$ scripts/h2spec.sh
+h2spec tls: 146 tests, 145 passed, 1 skipped, 0 failed
+h2spec tls --strict: 147 tests, 146 passed, 1 skipped, 0 failed
+h2spec h2c: 146 tests, 145 passed, 1 skipped, 0 failed
+h2spec h2c --strict: 147 tests, 146 passed, 1 skipped, 0 failed
+```
+
+(The one skipped case is h2spec's own: 6.9.2 "window size to be
+negative".) Install h2spec and put it on `PATH`, or set `H2SPEC` to the
+binary. `H2SPEC_TIMEOUT` is the per-case timeout in seconds (default 2)
+and `MIX_ENV` the environment the server runs in (default `dev`).
+`test/h2_conformance_test.exs` keeps the defects h2spec found as ExUnit
+tests.
 
 ## Octets stay binaries
 

@@ -70,6 +70,7 @@ defmodule MuroPlug.H2.Connection do
               end_recv: false,
               end_sent: false,
               rst_sent: false,
+              rst_recv: false,
               block_drop: false,
               has_len: 0,
               length: 0,
@@ -522,7 +523,7 @@ defmodule MuroPlug.H2.Connection do
 
         cond do
           c.goaway != nil -> c
-          s != nil -> stream_rst(c, s, code)
+          s != nil -> frame_rst(c, s, code)
           true -> emit_rst(c, sid, code)
         end
 
@@ -545,7 +546,7 @@ defmodule MuroPlug.H2.Connection do
 
         c
         |> fail_job(s, {:error, :closed})
-        |> put_stream_update(s.id, &%{&1 | rst_sent: true, job: nil})
+        |> put_stream_update(s.id, &%{&1 | rst_sent: true, rst_recv: true, job: nil})
         |> event({:cancel, s.id})
     end
   end
@@ -650,7 +651,7 @@ defmodule MuroPlug.H2.Connection do
         goaway(c, code)
 
       {:stream, code, c, s2} ->
-        c = stream_rst(c, s2 || s, code)
+        c = frame_rst(c, s2 || s, code)
         c |> put_block_drop(s.id) |> take_hdr_frag(s.id, flags, payload, true)
 
       {:ok, _, c, s2} ->
@@ -1197,6 +1198,17 @@ defmodule MuroPlug.H2.Connection do
       :fNone -> {:ok, Frame.next(st, ev)}
       _ -> :error
     end
+  end
+
+  # The stream error a received frame earns. A frame on a stream the peer
+  # reset is a STREAM_CLOSED error (RFC 9113 5.1, "closed"), and the peer
+  # is told whether or not the stream is still in the table. Its own
+  # RST_STREAM must not hide the answer: `stream_rst/3` stays quiet on a
+  # stream that is already reset.
+  defp frame_rst(c, %Strm{} = s0, code) do
+    s = fetch(c, s0.id) || s0
+
+    if s.rst_recv and c.goaway == nil, do: emit_rst(c, s.id, code), else: stream_rst(c, s, code)
   end
 
   # RST_STREAM. From idle or closed the book refuses the event, but a
