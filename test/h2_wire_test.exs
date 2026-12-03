@@ -339,12 +339,17 @@ defmodule MuroPlug.H2WireTest do
     end
 
     test "a content-length that the DATA does not match", ctx do
+      # Hold the Plug so it cannot answer 200 before the mismatched DATA
+      # is judged (a GET that returns at once would race the RST).
       c = connect(ctx)
-      c = R.headers(c, 1, @base ++ [{"content-length", "10"}], end_stream: false)
+      c = R.headers(c, 1, R.get_fields("/hold/short", [{"content-length", "10"}], method: "POST"))
+      assert_receive {:hold, "short", _}
       :ok = R.data(c, 1, "short", true)
       assert {:rst, 1, _} = R.response(c, 1)
+
       c = connect(ctx)
-      c = R.headers(c, 1, @base ++ [{"content-length", "3"}], end_stream: false)
+      c = R.headers(c, 1, R.get_fields("/hold/long", [{"content-length", "3"}], method: "POST"))
+      assert_receive {:hold, "long", _}
       :ok = R.data(c, 1, "too long", false)
       assert {:rst, 1, _} = R.response(c, 1)
     end
