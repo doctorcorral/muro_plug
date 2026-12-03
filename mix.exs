@@ -6,7 +6,7 @@ defmodule MuroPlug.MixProject do
       app: :muro_plug,
       version: "0.2.0",
       elixir: "~> 1.20",
-      compilers: Mix.compilers() ++ [:muro_step],
+      compilers: Mix.compilers() ++ [:muro_inline],
       start_permanent: Mix.env() == :prod,
       deps: deps(),
       # test_helper.exs loads the HTTP/2 test clients and app.
@@ -68,20 +68,23 @@ defmodule MuroPlug.MixProject do
   end
 end
 
-# OTP inlines a local call only when the module lists that function in
-# `@compile {:inline, ...}`. Inlining is off by default, and the emitter
-# writes no such attribute. `lib/muro_plug/step.ex` must stay the bytes
-# `mix muro.gen` writes. Listing a function still leaves its export, so
-# `Step.scanCL/1` and the other helpers stay callable from outside the
-# module. This compiler loads that source, inlines only the word-sized
-# predicates, and replaces the beam. The book still makes every HTTP
-# decision.
-defmodule Mix.Tasks.Compile.MuroStep do
+# OTP inlines a local call only when the module asks for it with
+# `@compile`. Inlining is off by default, and the emitter writes no such
+# attribute, so every word helper of a book (`same`, `wor`, `wand`,
+# `isNil`, the scan flags, ...) stays an exported call, and each call
+# masks its words with a 64-bit literal the compiler cannot drop
+# without the caller's types. The emitted files must stay the bytes
+# `mix muro.gen` writes. This compiler loads each one, adds one
+# `@compile` line after `defmodule`, and replaces the beam. Inlining
+# keeps every export and every clause; the books still make every
+# protocol decision.
+defmodule Mix.Tasks.Compile.MuroInline do
   use Mix.Task.Compiler
 
-  @manifest ".muro_step_inline"
-
-  @inline [
+  # MuroPlug.Step: the word-sized predicates are always inlined, and
+  # the rest of the module goes through the same inliner as the HTTP/2
+  # books.
+  @step_inline [
     u8eq: 2,
     u8lt: 2,
     u64eq: 2,
@@ -105,82 +108,91 @@ defmodule Mix.Tasks.Compile.MuroStep do
     scanWh: 1
   ]
 
+  # The compiler's inliner on the whole module. 100 measured faster
+  # than the default 24 and the same as 200.
+  @h2_inline [:inline, {:inline_size, 100}]
+
+  @books [
+    {MuroPlug.Step, "lib/muro_plug/step.ex", [{:inline, @step_inline} | @h2_inline]},
+    {MuroPlug.H2.Frame, "lib/muro_plug/h2/frame.ex", @h2_inline},
+    {MuroPlug.H2.Hpack, "lib/muro_plug/h2/hpack.ex", @h2_inline},
+    {MuroPlug.H2.Sem, "lib/muro_plug/h2/sem.ex", @h2_inline}
+  ]
+
   @impl true
   def run(args) do
-    src = src_path()
-    beam = beam_path()
+    force = "--force" in args
 
-    cond do
-      "--force" not in args and fresh?(src, beam) ->
-        :noop
-
-      true ->
-        compile(src, beam)
+    for {mod, src, opts} <- @books do
+      src = Path.join(__DIR__, src)
+      beam = beam_path(mod)
+      if force or not fresh?(mod, src, beam, opts), do: compile(mod, src, beam, opts)
     end
+
+    :ok
   end
 
   @doc false
-  def inline, do: @inline
+  # The step's inline list (test/step_inline_test.exs reads it).
+  def inline, do: @step_inline
+
+  @doc false
+  # `{module, source, @compile value}` for every emitted module.
+  def books, do: @books
 
   @impl true
-  def manifests, do: [manifest()]
+  def manifests, do: Enum.map(@books, fn {mod, _, _} -> manifest(mod) end)
 
   @impl true
-  def clean, do: File.rm(manifest())
+  def clean, do: Enum.each(manifests(), &File.rm/1)
 
-  defp compile(src, beam) do
+  defp compile(mod, src, beam, opts) do
     # compile_string reloads the beam the Elixir compiler just wrote.
     # Ignore that conflict for this call only; the book source is unchanged.
     previous = Code.get_compiler_option(:ignore_module_conflict)
     Code.put_compiler_option(:ignore_module_conflict, true)
 
     try do
-      :code.delete(MuroPlug.Step)
-      :code.purge(MuroPlug.Step)
+      :code.delete(mod)
+      :code.purge(mod)
 
-      [{MuroPlug.Step, bin}] =
-        Code.compile_string(patched(File.read!(src)), src)
+      [{^mod, bin}] = Code.compile_string(patched(mod, File.read!(src), opts), src)
 
       File.write!(beam, bin)
-      File.write!(manifest(), stamp(File.read!(src), bin))
-      :ok
+      File.write!(manifest(mod), stamp(File.read!(src), opts, bin))
     after
       Code.put_compiler_option(:ignore_module_conflict, previous)
     end
   end
 
-  defp fresh?(src, beam) do
-    File.regular?(beam) and File.regular?(manifest()) and
-      File.read!(manifest()) == stamp(File.read!(src), File.read!(beam))
+  defp fresh?(mod, src, beam, opts) do
+    File.regular?(beam) and File.regular?(manifest(mod)) and
+      File.read!(manifest(mod)) == stamp(File.read!(src), opts, File.read!(beam))
   end
 
-  defp stamp(src, beam_bin) do
-    :crypto.hash(:sha256, [src, :erlang.term_to_binary(@inline), beam_bin])
+  defp stamp(src, opts, beam_bin) do
+    :crypto.hash(:sha256, [src, :erlang.term_to_binary(opts), beam_bin])
     |> Base.encode16(case: :lower)
   end
 
-  defp patched(src) do
-    needle = "defmodule MuroPlug.Step do\n"
+  defp patched(mod, src, opts) do
+    needle = "defmodule #{inspect(mod)} do\n"
 
     case length(:binary.matches(src, needle)) do
       1 ->
-        String.replace(
-          src,
-          needle,
-          needle <> "@compile {:inline, " <> inspect(@inline) <> "}\n"
-        )
+        String.replace(src, needle, needle <> "@compile " <> inspect(opts) <> "\n")
 
       count ->
         Mix.raise("""
-        muro_step expected exactly one `defmodule MuroPlug.Step do` line in
-        #{src_path()}, found #{count}. Refusing to compile without the inline attribute.
+        muro_inline expected exactly one `defmodule #{inspect(mod)} do` line,
+        found #{count}. Refusing to compile without the inline attribute.
         """)
     end
   end
 
-  defp src_path, do: Path.join(__DIR__, "lib/muro_plug/step.ex")
+  defp beam_path(mod),
+    do: Path.join(Mix.Project.compile_path(), Atom.to_string(mod) <> ".beam")
 
-  defp beam_path, do: Path.join(Mix.Project.compile_path(), "Elixir.MuroPlug.Step.beam")
-
-  defp manifest, do: Path.join(Mix.Project.app_path(), @manifest)
+  defp manifest(mod),
+    do: Path.join(Mix.Project.app_path(), ".muro_inline_" <> Atom.to_string(mod))
 end

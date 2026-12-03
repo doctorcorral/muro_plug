@@ -22,7 +22,7 @@ defmodule MuroPlug.StepInlineTest do
         {{name, arity}, entry}
       end)
 
-    targets = Mix.Tasks.Compile.MuroStep.inline()
+    targets = Mix.Tasks.Compile.MuroInline.inline()
     missing = Enum.reject(targets, &Map.has_key?(entries, &1))
     assert missing == []
 

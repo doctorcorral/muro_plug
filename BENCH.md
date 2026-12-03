@@ -8,7 +8,7 @@ Cowboy serve the same `BenchHello.Plug` (HTTP/1.1, `200` with body
 `Phoenix.Endpoint.Cowboy2Adapter`).
 
 The first sitting is the tree before the compile-time inline. The
-second is the same script after `Mix.Tasks.Compile.MuroStep` inlines
+second is the same script after `Mix.Tasks.Compile.MuroInline` inlines
 the emitted word-sized predicates. `lib/muro_plug/step.ex` is still the
 bytes `mix muro.gen` writes (body sha256
 `30fccbe9885cf662357fecda7a915474f2fd74e22eb4ef6e068fba3aba4cbc1d`).
@@ -18,7 +18,7 @@ HTTP decisions still come from that book.
 
 | | |
 | --- | --- |
-| Host | omarzo |
+| Host | Linux x86_64 (4c/8t, 16 GiB RAM) |
 | CPU | Intel Core i7-7820HQ @ 2.90 GHz, 1 socket, 4 cores, 8 threads |
 | SMT siblings | 0/4, 1/5, 2/6, 3/7 |
 | RAM | 16,214,764 kB (~15.5 GiB) |
@@ -218,8 +218,9 @@ A partial header is not cheap.
 
 ## What the inline changes
 
-`Mix.Tasks.Compile.MuroStep` in `mix.exs` compiles `lib/muro_plug/step.ex`
-again with `@compile {:inline, ...}` on the word-sized predicates
+`Mix.Tasks.Compile.MuroInline` in `mix.exs` compiles `lib/muro_plug/step.ex`
+again with `@compile [:inline, {:inline_size, 100}]` on top of
+`@compile {:inline, ...}` on the word-sized predicates
 (`u64eq`, `u8eq`, `muro__and`, `muro__or`, and the other scan flags).
 The emitter writes every helper as an exported function, so the Erlang
 compiler leaves those calls in the first beam. The book source stays
@@ -355,3 +356,53 @@ in-process drip from about 186,000 reductions to about 179,000, so
 At Phoenix c=64 the remaining keep-alive gap is 1.55× Bandit. The
 dripped header block is still about 11× Bandit's reductions. Both are
 the book.
+
+## HTTP/2 and HTTP/1.1 with h2load, after the HTTP/2 inline
+
+`h2load` (nghttp2 1.71.0) `-c 64 -t 4 -D 10`, a discarded 3 s warmup,
+then the median of three 10 s runs. Server on CPUs 0–3, `h2load` on 4–7
+(`taskset`), `MIX_ENV=prod`, Elixir 1.20.4, OTP 29, TLS 1.3 with an ECDSA
+P-256 certificate, governor `powersave`. The same hello-world Plug.
+"Before" is muro_plug 0.2.0; Bandit 1.15.0 ran in the same sitting as
+"after". Every run had zero failed, errored or timed-out requests.
+
+| protocol | muro_plug 0.2.0 | muro_plug, this tree | change | Bandit 1.15.0 |
+| --- | ---: | ---: | ---: | ---: |
+| TLS h2 `-m 1` | 11,785 | 18,156 | +54% | 25,716 |
+| TLS h2 `-m 100` | 12,390 | 18,088 | +46% | 26,910 |
+| h2c `-m 1` | 13,390 | 19,142 | +43% | 33,621 |
+| h2c `-m 100` | 14,279 | 20,944 | +47% | 37,574 |
+| TLS HTTP/1.1 | 24,130 | 26,509 | +10% | 38,111 |
+| HTTP/1.1 | 29,775 | 32,360 | +9% | 52,861 |
+
+Median p50 at `-m 1`: TLS h2 4.98 ms → 3.53 ms, h2c 4.45 ms → 3.13 ms.
+
+Every server core was busy in both servers, so req/s is CPU per
+request. Before this change, `perf` on the h2c `-m 1` run put about a
+third of the VM's CPU in bignum AND (`erts_band`, `big_band`, `I_band`,
+`small_to_big`). The emitter masks words with
+`Bitwise.band(x, 18_446_744_073_709_551_615)`. That literal is a
+bignum, so a mask the compiler cannot drop allocates. `tprof` counted
+about 4,000 calls into `MuroPlug.H2.Sem` per request, mostly `wor`,
+`same`, `wand` and `inRange`, plus the per-octet closures of `nameBad`
+and `valueCharBad`.
+
+With the inliner on, the helpers fold into their callers and the
+compiler drops most masks from the value types it then knows. A
+single-process loop over the pure connection value (one HEADERS in, one
+200 out, no sockets) per request:
+
+| path | 0.2.0 | inlined |
+| --- | ---: | ---: |
+| `Connection` request + response | 129 µs | 63 µs |
+| `Headers.decode`, indexed block | 31.4 µs | 14.1 µs |
+| response block (h2sem judge + encode) | 95 µs | 50 µs |
+| one frame header (`encOctet` ×9) | 3.1 µs | 1.1 µs |
+
+`{:inline_size, 100}` measured faster than the default 24 and the same
+as 200. The host cleanups in this change save a few µs per request; they
+are under the run-to-run spread of the table above.
+
+What is still slower is mostly in the emitted code: masks on function
+arguments, byte folds that build closures per octet, and static-table
+lookups that are nested `case` chains (`staticFull`, `staticNameIx`).
