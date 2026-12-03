@@ -444,3 +444,4 @@ MuroPlug.TestCert.setup!()
 
 Code.require_file("h2_clients.exs", __DIR__)
 Code.require_file("h2_app.exs", __DIR__)
+Code.require_file("stress_support.exs", __DIR__)
