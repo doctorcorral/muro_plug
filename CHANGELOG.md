@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — 2026-12-03
 
 * HTTP/2 (RFC 9113), on by default. Over TLS, ALPN offers
   `["h2", "http/1.1"]`; over TCP, a connection that starts with the
@@ -31,6 +31,21 @@
   ranges at startup. `WINDOW_UPDATE` increments past `2^31-1` are split
   so the 31-bit frame field cannot raise. `send_file` on 1xx/204/304
   omits `content-length`, matching `send_resp/4`.
+* h2spec 2.6.0 conformance: `scripts/h2spec.sh` runs the default suite and
+  `--strict` over TLS (ALPN `h2`) and h2c. Both pass on both transports
+  (146 tests, 145 passed, 1 skipped by h2spec, 0 failed; strict 147 tests,
+  146 passed, 1 skipped, 0 failed), repeated 25 times. It found three
+  defects, now fixed, with regressions in `test/h2_conformance_test.exs`:
+  * A frame on a stream the peer had reset got no answer when it arrived
+    in the same read as the RST_STREAM. It is now a STREAM_CLOSED stream
+    error.
+  * A connection that ended after a GOAWAY the peer sent could reset the
+    TCP connection when a frame was still in flight behind it. The write
+    side is now shut and the socket read for a moment before it closes.
+  * On a plain port, a first line that is not an HTTP/1 request line (it
+    does not end in `HTTP/1.0` or `HTTP/1.1`) is an invalid HTTP/2
+    preface and is answered with GOAWAY `PROTOCOL_ERROR`, not an HTTP/1.1
+    400. The first read decides; with `http2: false` nothing changes.
 
 ## 0.1.1 — 2026-12-02
 

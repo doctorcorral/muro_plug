@@ -90,10 +90,12 @@ defmodule MuroPlug.H2WireTest do
       assert {ra.status, rb.status} == {200, 418}
     end
 
-    test "a bad preface is not HTTP/2: the HTTP/1.1 path answers 4xx and closes", %{port: port} do
+    test "a bad preface on a plain port is a PROTOCOL_ERROR GOAWAY", %{port: port} do
       {:ok, s} = :gen_tcp.connect(~c"127.0.0.1", port, [:binary, active: false])
       :ok = :gen_tcp.send(s, "PRI * HTTP/2.0\r\n\r\nXX\r\n\r\n")
-      assert drain_tcp(s) =~ ~r/^HTTP\/1\.1 (400|505) /
+      # SETTINGS, then GOAWAY (last stream 0, code 1), then the close.
+      assert <<0, 0, 18, 4, 0::40, _::144, 0, 0, 8, 7, 0, 0::32, 0::32, 1::32>> =
+               drain_tcp(s) |> binary_part(0, 9 + 18 + 9 + 8)
     end
 
     defp drain_tcp(s, acc \\ <<>>) do

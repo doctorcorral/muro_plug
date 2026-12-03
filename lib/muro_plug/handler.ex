@@ -127,6 +127,12 @@ defmodule MuroPlug.Handler do
         # Could still become the preface.
         {:continue, %{state | buf: buf}}
 
+      not http1_line?(buf) ->
+        # A first line that cannot be an HTTP/1 request line, on a port
+        # where HTTP/2 is also spoken, is an invalid connection preface:
+        # the connection answers GOAWAY with PROTOCOL_ERROR (RFC 9113 3.4).
+        start_h2(socket, opts, peer, sock, buf)
+
       true ->
         handle_data(<<>>, socket, %{state | h2c: nil, buf: buf})
     end
@@ -136,6 +142,21 @@ defmodule MuroPlug.Handler do
     buf = <<state.buf::binary, data::binary>>
     state = %{state | buf: buf}
     act(Book.step(state.st, :bytes, buf, state.cfg), socket, state)
+  end
+
+  # False when `buf` holds a whole first line that does not end in
+  # `HTTP/1.0` or `HTTP/1.1`. A request that merely is malformed (a bad
+  # target, a missing Host) still ends its first line that way, and the
+  # book answers it with 400.
+  defp http1_line?(buf) do
+    case :binary.split(buf, "\n") do
+      [line, _rest] ->
+        line = String.trim_trailing(line, "\r")
+        String.ends_with?(line, "HTTP/1.1") or String.ends_with?(line, "HTTP/1.0")
+
+      [_incomplete] ->
+        true
+    end
   end
 
   @impl ThousandIsland.Handler

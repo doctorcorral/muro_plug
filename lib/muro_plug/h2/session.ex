@@ -148,7 +148,7 @@ defmodule MuroPlug.H2.Session do
         # picked up on the next message; only a drained connection that
         # is closing ends here.
         if Connection.closing?(s.conn) and drained?(s.conn) do
-          if s.conn.goaway not in [nil, 0], do: linger(socket)
+          linger(socket)
           {:close, s}
         else
           more(socket, s)
@@ -157,9 +157,12 @@ defmodule MuroPlug.H2.Session do
   end
 
   # Closing a socket that still has unread data resets the connection,
-  # and a reset can discard the GOAWAY the peer has not read yet. So the
-  # write side is shut, and what the peer is still sending is read for a
-  # moment (at most half a second) before the close.
+  # and a reset can discard the GOAWAY (or a response) the peer has not
+  # read yet. That also happens after a GOAWAY the peer sent, when it
+  # sent a frame behind it (RFC 9113 6.8 allows that). So whenever the
+  # connection ends here, the write side is shut, and what the peer is
+  # still sending is read for a moment (at most half a second) before
+  # the close.
   defp linger(socket) do
     _ = Socket.shutdown(socket, :write)
     linger_read(socket, 5)
