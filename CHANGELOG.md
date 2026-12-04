@@ -27,6 +27,10 @@
   timed-out requests. A stubbed-socket `Handler.handle_data` of a hello
   request drops from about 40.3 to 38.5 us.
 
+* The permessage-deflate test for a corrupt payload uses a fixed reserved
+  deflate block type (`BTYPE=11`) instead of 32 random bytes, which could
+  occasionally inflate into invalid UTF-8 and fail for the wrong reason.
+
 ## 0.2.1 — 2026-12-04
 
 * The compile step for the emitted books also sets

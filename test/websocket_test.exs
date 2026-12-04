@@ -1099,8 +1099,25 @@ defmodule MuroPlug.WebSocketTest do
     end
 
     test "a corrupt deflate payload closes with 1007", ctx do
+      # RFC 1951 reserved block type: BFINAL=1, BTYPE=11, packed LSB-first
+      # as 0x07. Random bytes can occasionally inflate into invalid UTF-8
+      # and close for that reason instead.
+      payload = <<0x07>>
+      # The host raw-inflates with the RFC 7692 00 00 FF FF trailer.
+      z = :zlib.open()
+      :ok = :zlib.inflateInit(z, -15)
+
+      try do
+        :zlib.safeInflate(z, payload <> <<0x00, 0x00, 0xFF, 0xFF>>)
+        flunk("expected inflate to raise")
+      rescue
+        e in ErlangError -> assert e.original == :data_error
+      after
+        :zlib.close(z)
+      end
+
       %{s: s} = deflate_up(ctx)
-      :ok = send_frame(s, :text, :crypto.strong_rand_bytes(32), rsv: 4)
+      :ok = send_frame(s, :text, payload, rsv: 4)
       assert {1007, ""} = close_frame(s)
       assert_receive {:terminate, {:error, :bad_deflate}}
     end
