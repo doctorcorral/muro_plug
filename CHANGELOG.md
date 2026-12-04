@@ -1,6 +1,31 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 — 2026-12-04
+
+* The compile step for the emitted books also sets
+  `{:inline_effort, 2000}` and `{:inline_unroll, 3}` next to
+  `{:inline_size, 100}`. The emitted sources are unchanged (`mix muro.gen
+  --check` passes) and no host code changed. With the larger effort the
+  Erlang inliner folds `muro_u64`, `u64eq` and `wordQ` into their callers
+  in `MuroPlug.Step` (about 240 fewer calls per HTTP/1.1 request), and a
+  pure `Handler.handle_data` of a hello request with a stub socket drops
+  from 44 to 39 us. `h2load` hello Plug, interleaved before/after:
+
+  | protocol | before | after | change |
+  | --- | ---: | ---: | ---: |
+  | TLS h2 `-m 1` | 17,654 | 18,242 | +3.3% |
+  | TLS h2 `-m 100` | 20,034 | 20,206 | +0.9% |
+  | h2c `-m 1` | 15,848 | 16,153 | +1.9% |
+  | h2c `-m 100` | 19,404 | 19,904 | +2.6% |
+  | TLS HTTP/1.1 | 16,602 | 17,158 | +3.4% |
+  | HTTP/1.1 | 24,245 | 25,669 | +5.9% |
+
+  Settings: `bench/h2load.sh`, nghttp2 1.71.0 `h2load -c 64 -t 4 -D 10`,
+  a discarded 3 s warmup, median of five runs interleaved between the
+  two trees in one sitting, server on CPUs 0-3 and `h2load` on CPUs 4-7
+  (`taskset`), `MIX_ENV=prod`, Elixir 1.20.4 / OTP 29, TLS 1.3 with an
+  ECDSA P-256 certificate, `schedutil` governor, 4-core / 8-thread
+  laptop CPU. Zero failed, errored or timed-out requests.
 
 * Re-emitted `MuroPlug.Step` and the HTTP/2 books with muro `0.24.10`
   (lifted byte folds, dropped in-range U64 masks, and the emitter's

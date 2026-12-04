@@ -4,7 +4,7 @@ defmodule MuroPlug.MixProject do
   def project do
     [
       app: :muro_plug,
-      version: "0.2.0",
+      version: "0.2.1",
       elixir: "~> 1.20",
       compilers: Mix.compilers() ++ [:muro_inline],
       start_permanent: Mix.env() == :prod,
@@ -110,9 +110,12 @@ defmodule Mix.Tasks.Compile.MuroInline do
     scanWh: 1
   ]
 
-  # The compiler's inliner on the whole module. 100 measured faster
-  # than the default 24 and the same as 200.
-  @h2_inline [:inline, {:inline_size, 100}]
+  # The compiler's inliner on the whole module. `inline_size` 100
+  # measured faster than the default 24 and the same as 200. Raising
+  # `inline_effort` and `inline_unroll` as well lets the inliner finish
+  # folding the book's word predicates (`muro_u64`, `u64eq`, `wordQ`)
+  # into their callers: they no longer appear as calls per request.
+  @h2_inline [:inline, {:inline_size, 100}, {:inline_effort, 2000}, {:inline_unroll, 3}]
 
   @books [
     {MuroPlug.Step, "lib/muro_plug/step.ex", [{:inline, @step_inline} | @h2_inline]},
