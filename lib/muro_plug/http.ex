@@ -46,9 +46,9 @@ defmodule MuroPlug.HTTP do
     end
   end
 
-  defp downcase(name), do: for(<<c <- name>>, into: <<>>, do: <<lower(c)>>)
-  defp lower(c) when c in ?A..?Z, do: c + 32
-  defp lower(c), do: c
+  # ASCII-only on purpose: header names are tokens, and the ASCII mode is
+  # a tight binary loop that leaves other bytes alone.
+  defp downcase(name), do: String.downcase(name, :ascii)
 
   @doc false
   def trim(v), do: v |> trim_lead() |> trim_trail()

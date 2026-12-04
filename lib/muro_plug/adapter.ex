@@ -341,7 +341,7 @@ defmodule MuroPlug.Adapter do
     date = if List.keymember?(headers, "date", 0), do: [], else: [{"date", HTTP.date()}]
 
     if out.keep == 1 do
-      {Enum.reject(headers, fn {k, _} -> String.downcase(k) == "connection" end),
+      {Enum.reject(headers, fn {k, _} -> connection_name?(k) end),
        date ++ [{"connection", "close"}]}
     else
       {headers, date}
@@ -353,9 +353,14 @@ defmodule MuroPlug.Adapter do
 
   defp close_header?(headers) do
     Enum.any?(headers, fn {k, v} ->
-      String.downcase(k) == "connection" and v |> String.downcase() |> String.contains?("close")
+      connection_name?(k) and v |> String.downcase() |> String.contains?("close")
     end)
   end
+
+  # Plug writes lowercase names, so the common case is a plain match.
+  defp connection_name?("connection"), do: true
+  defp connection_name?(k) when byte_size(k) == 10, do: String.downcase(k, :ascii) == "connection"
+  defp connection_name?(_), do: false
 
   defp bodyless?(status), do: status in 100..199 or status in [204, 304]
 

@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.2.2 — 2026-12-04
+
+* HTTP/1.1 host: request header names are lowercased with
+  `String.downcase(name, :ascii)` (a tight binary loop) instead of a
+  per-byte comprehension, and the response path no longer runs a full
+  Unicode `String.downcase/1` over every response header name to find
+  `connection` (a lowercase name is matched directly). Same bytes in, same
+  bytes out. `h2load` hello Plug, interleaved before/after (HTTP/2 does not
+  use this code; those rows are noise):
+
+  | protocol | before | after | change |
+  | --- | ---: | ---: | ---: |
+  | HTTP/1.1 | 24,733 | 25,178 | +1.8% |
+  | TLS HTTP/1.1 | 16,474 | 17,284 | +4.9% |
+  | TLS h2 `-m 1` | 18,037 | 18,156 | +0.7% |
+  | TLS h2 `-m 100` | 20,427 | 20,263 | -0.8% (noise) |
+  | h2c `-m 1` | 15,612 | 15,534 | -0.5% (noise) |
+  | h2c `-m 100` | 18,939 | 19,054 | +0.6% |
+
+  Settings: `bench/h2load.sh`, nghttp2 1.71.0 `h2load -c 64 -t 4 -D 10`,
+  a discarded 3 s warmup, median of five runs interleaved between the two
+  trees in one sitting, server on CPUs 0-3 and `h2load` on CPUs 4-7
+  (`taskset`), `MIX_ENV=prod`, Elixir 1.20.4 / OTP 29, `schedutil`
+  governor, 4-core / 8-thread laptop CPU. Zero failed, errored or
+  timed-out requests. A stubbed-socket `Handler.handle_data` of a hello
+  request drops from about 40.3 to 38.5 us.
+
 ## 0.2.1 — 2026-12-04
 
 * The compile step for the emitted books also sets
