@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.2.3 — 2026-12-04
+
+* Re-emitted `MuroPlug.Step` and the HTTP/2 books with muro `0.26.3`.
+  That compiler lowers `sliceUntil`, `sliceAfter`, `slice`, and
+  `sliceGet` to inlined module helpers: the first 16 octets are
+  scanned by pattern matching, a longer search continues with
+  `:binary.match/2`, and a slice is `binary_part/3`. Same books, same
+  values. A stubbed-socket `Handler.handle_data` of a hello request
+  drops from about 40.3 to 30.3 µs. `h2load` hello Plug, interleaved
+  before/after (HTTP/2 does not use these request-line helpers; those
+  rows are within run-to-run noise):
+
+  | protocol | before | after | change |
+  | --- | ---: | ---: | ---: |
+  | HTTP/1.1 | 25,932 | 29,377 | +13.3% |
+  | TLS HTTP/1.1 | 17,710 | 19,079 | +7.7% |
+  | TLS h2 `-m 1` | 17,998 | 18,502 | +2.8% |
+  | TLS h2 `-m 100` | 14,262 | 14,870 | +4.3% (noise) |
+  | h2c `-m 1` | 15,517 | 15,274 | -1.6% (noise) |
+  | h2c `-m 100` | 19,877 | 19,483 | -2.0% (noise) |
+
+  Settings: `bench/h2load.sh`, nghttp2 1.71.0 `h2load -c 64 -t 4 -D 10`,
+  a discarded 3 s warmup, median of five runs interleaved between the two
+  trees in one sitting, server on CPUs 0-3 and `h2load` on CPUs 4-7
+  (`taskset`), `MIX_ENV=prod`, Elixir 1.20.4 / OTP 29, `schedutil`
+  governor, 4-core / 8-thread laptop CPU. Zero failed, errored or
+  timed-out requests. The TLS HTTP/2 100-stream row dropped mid-session
+  for both trees, so that median is noisy.
+
 ## 0.2.2 — 2026-12-04
 
 * HTTP/1.1 host: request header names are lowercased with

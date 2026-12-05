@@ -4,7 +4,7 @@ defmodule MuroPlug.MixProject do
   def project do
     [
       app: :muro_plug,
-      version: "0.2.2",
+      version: "0.2.3",
       elixir: "~> 1.20",
       compilers: Mix.compilers() ++ [:muro_inline],
       start_permanent: Mix.env() == :prod,
@@ -38,7 +38,7 @@ defmodule MuroPlug.MixProject do
 
   defp deps do
     [
-      {:muro, "~> 0.24.10"},
+      {:muro, "~> 0.26.3"},
       {:thousand_island, "~> 1.0"},
       {:plug, "~> 1.16"},
       {:websock, "~> 0.5"},
@@ -71,7 +71,7 @@ defmodule MuroPlug.MixProject do
 end
 
 # OTP inlines a local call only when the module asks for it with
-# `@compile`. muro 0.24.10 already writes `@compile {:inline, ...}`
+# `@compile`. muro 0.26.3 already writes `@compile {:inline, ...}`
 # for the book's helpers and `muro_u64/1`. The remaining gap is the
 # compiler's inliner size and a module-wide `:inline`: without them,
 # helpers can still miss inlining across larger callers. The emitted
